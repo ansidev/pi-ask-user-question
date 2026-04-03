@@ -1,0 +1,21 @@
+{
+  "name": "pi-extension-ask-user-question",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pi extension for asking users structured interactive questions",
+  "keywords": [
+    "pi-package",
+    "pi-extension"
+  ],
+  "peerDependencies": {
+    "@mariozechner/pi-ai": "*",
+    "@mariozechner/pi-coding-agent": "*",
+    "@mariozechner/pi-tui": "*",
+    "@sinclair/typebox": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}
