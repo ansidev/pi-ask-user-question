@@ -13,7 +13,9 @@
     "@sinclair/typebox": "*"
   },
   "scripts": {
-    "test": "npx tsx --test '__tests__/**/*.test.ts'"
+    "test": "tsx --test '__tests__/**/*.test.ts'",
+    "typecheck": "tsc --noEmit",
+    "preview": "tsx scripts/preview.ts"
   },
   "pi": {
     "extensions": [
@@ -34,6 +36,7 @@
     "@earendil-works/pi-tui": "^1.8.0",
     "@sinclair/typebox": "^0.34.52",
     "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }
 }

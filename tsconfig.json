@@ -19,7 +19,8 @@
   },
   "include": [
     "*.ts",
-    "__tests__/**/*.ts"
+    "__tests__/**/*.ts",
+    "scripts/**/*.ts"
   ],
   "exclude": [
     "**/node_modules",
