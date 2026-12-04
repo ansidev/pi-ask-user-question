@@ -27,5 +27,13 @@
   "bugs": {
     "url": "https://github.com/ansidev/pi-ask-user-question/issues"
   },
-  "homepage": "https://github.com/ansidev/pi-ask-user-question#readme"
+  "homepage": "https://github.com/ansidev/pi-ask-user-question#readme",
+  "devDependencies": {
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-tui": "^1.8.0",
+    "@sinclair/typebox": "^0.34.52",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
 }
