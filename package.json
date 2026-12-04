@@ -1,5 +1,5 @@
 {
-  "name": "pi-mono-ask-user-question",
+  "name": "pi-ask-user-question",
   "version": "1.8.0",
   "description": "Pi extension for asking users structured interactive questions",
   "keywords": [
@@ -22,11 +22,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/emanuelcasco/pi-mono-extensions.git",
-    "directory": "extensions/ask-user-question"
+    "url": "git+https://github.com/ansidev/pi-ask-user-question.git"
   },
   "bugs": {
-    "url": "https://github.com/emanuelcasco/pi-mono-extensions/issues"
+    "url": "https://github.com/ansidev/pi-ask-user-question/issues"
   },
-  "homepage": "https://github.com/emanuelcasco/pi-mono-extensions#readme"
+  "homepage": "https://github.com/ansidev/pi-ask-user-question#readme"
 }
