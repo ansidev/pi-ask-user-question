@@ -1,5 +1,12 @@
 # pi-mono-ask-user-question
 
+## Unreleased
+
+### Patch Changes
+
+- Report program status `blocked` (kind `question`) while the full-screen form waits for an answer, so status-aware terminals stop showing pi as busy. The message falls back from the form title to the first question's prompt and label.
+- Add program-status regression tests that assert the report and its message precedence.
+
 ## 1.8.0
 
 ### Minor Changes

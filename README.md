@@ -302,6 +302,16 @@ the whole form.
 The panel subscribes to the turn's `AbortSignal`. Aborting mid-form closes it and
 returns a cancelled result rather than leaving the terminal blocked.
 
+## Program Status
+
+While the full-screen form waits for an answer it reports program status
+`blocked` with kind `question`, so terminals that render status (herdr-core, Rex,
+any OSC 7501 terminal) show pi as "needs you" instead of busy. The message is the
+form title, falling back to the first question's prompt, then its label. pi clears
+the status when the form resolves or is cancelled; terminals without program-status
+support are unaffected. The legacy `herdr` 0.9.5 TUI, which has no OSC 7501, is not
+covered.
+
 ## Module Layout
 
 | File         | Role                                            |
@@ -311,7 +321,7 @@ returns a cancelled result rather than leaving the terminal blocked.
 | `state.ts`   | `AnswerStore` — all mutable form state          |
 | `form.ts`    | Interactive TUI panel                           |
 | `dialog.ts`  | Fallback dialog flow for non-TUI UIs            |
-| `__tests__/` | Keystroke and wrapping regression tests         |
+| `__tests__/` | Keystroke, wrapping, and program-status regression tests |
 
 `schema.ts` and `state.ts` are free of TUI imports and unit-testable in isolation.
 

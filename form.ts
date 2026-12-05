@@ -68,6 +68,21 @@ function editorTheme(theme: Theme): EditorTheme {
 	};
 }
 
+/**
+ * Message reported to the terminal while the form waits for an answer.
+ *
+ * Terminals that render program status show it as the pending prompt, so it
+ * degrades through the form's own data (title, first prompt, first label)
+ * instead of ever being empty. Exported for tests: the final fallback is not
+ * reachable through `runTuiForm`, because normalization always assigns a label.
+ */
+export function blockedMessage(title: string | undefined, questions: NormalizedQuestion[]): string {
+	const trimmed = title?.trim();
+	if (trimmed) return trimmed;
+	const first = questions[0];
+	return first?.prompt.trim() || first?.label || "Waiting for your answer";
+}
+
 export async function runTuiForm(
 	ctx: ExtensionContext,
 	title: string | undefined,
@@ -78,7 +93,8 @@ export async function runTuiForm(
 	const isMulti = questions.length > 1;
 	const totalTabs = questions.length + (isMulti ? 1 : 0); // +1 for Submit tab
 
-	return await ctx.ui.custom<FormResult>((tui, theme, kb: KeybindingsManager, done) => {
+	return await ctx.ui.custom<FormResult>(
+		(tui, theme, kb: KeybindingsManager, done) => {
 		const store = new AnswerStore(questions);
 
 		let currentTab = 0;
@@ -579,5 +595,14 @@ export async function runTuiForm(
 			},
 			handleInput,
 		};
-	});
+	},
+		{
+			// pi only reports program status for custom components that opt in,
+			// so a waiting form must declare itself blocked explicitly.
+			blocked: {
+				kind: "question",
+				message: blockedMessage(title, questions),
+			},
+		},
+	);
 }
