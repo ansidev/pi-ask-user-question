@@ -309,8 +309,14 @@ While the full-screen form waits for an answer it reports program status
 any OSC 7501 terminal) show pi as "needs you" instead of busy. The message is the
 form title, falling back to the first question's prompt, then its label. pi clears
 the status when the form resolves or is cancelled; terminals without program-status
-support are unaffected. The legacy `herdr` 0.9.5 TUI, which has no OSC 7501, is not
-covered.
+support are unaffected.
+
+The same wait is announced as `herdr:blocked` on pi's extension event bus, which is
+how herdr 0.9.5 reports pi as blocked: that version predates OSC 7501 and takes its
+agent state from its bundled pi integration instead. The announcement carries the
+same message, clears in a `finally`, and is ignored when no host listens — so one
+wait is reported to both families of terminals without the extension knowing which
+one is running.
 
 ## Module Layout
 

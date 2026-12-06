@@ -5,7 +5,8 @@
 ### Patch Changes
 
 - Report program status `blocked` (kind `question`) while the full-screen form waits for an answer, so status-aware terminals stop showing pi as busy. The message falls back from the form title to the first question's prompt and label.
-- Add program-status regression tests that assert the report and its message precedence.
+- Announce the same wait as `herdr:blocked` on pi's extension event bus, so herdr 0.9.5 — which predates program status — reports pi as blocked too.
+- Add program-status and blocked-announcement regression tests that assert both reports, their message precedence, and that both clear.
 
 ## 1.8.0
 

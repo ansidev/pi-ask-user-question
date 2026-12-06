@@ -9,8 +9,8 @@ The `ask_user_question` extension shows a full-screen interactive form while it 
 
 ## Boundary Context
 
-- **In scope**: the blocked report issued while the full-screen form is displayed and unanswered, including its kind and message text, for single-question and multi-question forms, plus the tests that assert the report is requested.
-- **Out of scope**: rendering program status in the terminal, the legacy `herdr` 0.9.5 socket bridge, and any change to the sequential dialog fallback, question schema, answer storage, or result formatting.
+- **In scope**: the blocked report issued while the full-screen form is displayed and unanswered, including its kind and message text, for single-question and multi-question forms, plus the tests that assert the report is requested. Also in scope: the equivalent blocked announcement on the extension event bus, which hosts that predate the program-status protocol (herdr-tui 0.9.5) need in order to show the same wait.
+- **Out of scope**: rendering program status in the terminal, the host-side socket call that carries the announcement to a terminal, and any change to the sequential dialog fallback, question schema, answer storage, or result formatting.
 - **Adjacent expectations**: the terminal or host is responsible for displaying the reported state; pi core is responsible for clearing the report when the form's UI element goes away. Hosts that show "waiting" for dialog prompts keep that behavior untouched.
 
 ## Requirements
@@ -60,3 +60,21 @@ The `ask_user_question` extension shows a full-screen interactive form while it 
 2. When the test suite mounts a titled form, the test suite shall assert that the reported message equals the trimmed title.
 3. When the test suite mounts an untitled form whose first question has a prompt, the test suite shall assert that the reported message equals that prompt.
 4. When the test suite mounts a form with no title and no first prompt, the test suite shall assert that the fallback message is reported.
+5. The test suite shall assert the blocked announcement required by Requirement 5, including that it clears exactly once on submit and on cancel.
+
+### Requirement 5: Blocked Announcement for Event-Based Hosts
+
+**Objective:** As a developer running pi inside herdr-tui 0.9.5, I want the pending question announced on the extension event bus, so that the terminal integration can report pi as blocked even though that host cannot read program status.
+
+#### Acceptance Criteria
+
+1. When the form is displayed and awaiting an answer, the extension shall announce blocked status once for that form, carrying the message derived by Requirement 2, when the host exposes the extension event API.
+2. While the form stays displayed and unanswered, the extension shall not repeat or withdraw that announcement.
+3. When the form is submitted with answers, the extension shall announce that the block has cleared exactly once.
+4. When the form is cancelled or aborted, the extension shall announce that the block has cleared exactly once.
+5. If the form never renders, then the extension shall not announce anything.
+6. If the host exposes no event API, or announcing raises, then the extension shall complete the tool call without error.
+
+## Amendment Log
+
+- 2026-12-06: Requirement 5 and criterion 4.5 added. Requirements 1 to 4 cover the program-status transport that herdr-core (Herdr desktop) reads. herdr-tui 0.9.5 predates that protocol and takes agent state from its own integration asset, which reacts only to an extension event, so the same wait needs a second, event-based announcement. Implementing one transport fixed one surface and left the other reporting busy.
