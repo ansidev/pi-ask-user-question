@@ -98,34 +98,51 @@ Use this tool when you need user input to proceed — for clarifying requirement
 
 			const questions = normalize(input.questions);
 
-			// The form opts into program status for OSC 7501 terminals; this event is
-			// what event-bus hosts listen to for the same wait.
-			announceBlocked(pi, { active: true, label: blockedMessage(input.title, questions) });
-			try {
-				// ctx.ui.custom resolves to undefined outside the interactive TUI.
-				const result =
-					(await runTuiForm(ctx, input.title, input.description, questions, signal)) ??
-					(await runDialogForm(ctx, input.title, questions, signal));
+			// ctx.ui.custom resolves to undefined outside the interactive TUI.
+			const formResult = await runTuiForm(ctx, input.title, input.description, questions, signal);
 
-				if (result.cancelled) {
-					return {
-						content: [{ type: "text", text: signal?.aborted ? "Form aborted" : "User cancelled the form" }],
-						details: result,
-					};
+			if (formResult !== undefined) {
+				// The form mounted; opt into program status for OSC 7501 terminals and
+				// announce on the event bus for herdr 0.9.5 (which predates program status).
+				announceBlocked(pi, { active: true, label: blockedMessage(input.title, questions) });
+				try {
+					if (formResult.cancelled) {
+						return {
+							content: [{ type: "text", text: signal?.aborted ? "Form aborted" : "User cancelled the form" }],
+							details: formResult,
+						};
+					}
+
+					const lines = formResult.answers.map((a) => {
+						const q = questions.find((x) => x.id === a.id);
+						return formatAnswer(a, q?.label || a.id);
+					});
+					if (formResult.answers.some((a) => a.needsRephrase)) {
+						lines.push("", "Note: rephrase or split the flagged question(s) instead of asking again as written.");
+					}
+
+					return { content: [{ type: "text", text: lines.join("\n") }], details: formResult };
+				} finally {
+					announceBlocked(pi, { active: false });
 				}
-
-				const lines = result.answers.map((a) => {
-					const q = questions.find((x) => x.id === a.id);
-					return formatAnswer(a, q?.label || a.id);
-				});
-				if (result.answers.some((a) => a.needsRephrase)) {
-					lines.push("", "Note: rephrase or split the flagged question(s) instead of asking again as written.");
-				}
-
-				return { content: [{ type: "text", text: lines.join("\n") }], details: result };
-			} finally {
-				announceBlocked(pi, { active: false });
 			}
+
+			// Fallback: no custom UI surface (RPC hosts, etc.). Do not announce anything.
+			const dialogResult = await runDialogForm(ctx, input.title, questions, signal);
+			if (dialogResult.cancelled) {
+				return {
+					content: [{ type: "text", text: signal?.aborted ? "Form aborted" : "User cancelled the form" }],
+					details: dialogResult,
+				};
+			}
+			const lines = dialogResult.answers.map((a) => {
+				const q = questions.find((x) => x.id === a.id);
+				return formatAnswer(a, q?.label || a.id);
+			});
+			if (dialogResult.answers.some((a) => a.needsRephrase)) {
+				lines.push("", "Note: rephrase or split the flagged question(s) instead of asking again as written.");
+			}
+			return { content: [{ type: "text", text: lines.join("\n") }], details: dialogResult };
 		},
 
 		// ── Custom rendering ─────────────────────────────────────────────────
