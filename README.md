@@ -4,6 +4,11 @@ A [pi](https://github.com/mariozechner/pi-coding-agent) extension that registers
 
 Instead of the LLM asking questions in plain text and waiting for a freeform response, this tool presents an interactive TUI form where each question is typed, validated, and returned as structured data.
 
+> **Standalone fork.**
+> The original `ask-user-question` extension was written by [Emanuel Casco](https://github.com/emanuelcasco) for [pi-mono-extensions](https://github.com/emanuelcasco/pi-mono-extensions).
+> This repository packages it on its own and is maintained by [@ansidev](https://github.com/ansidev).
+> Details in [NOTICE.md](./NOTICE.md); see [Credits](#credits).
+
 ## How It Works
 
 1. **LLM calls the tool** — Passes a JSON schema of questions with types, options, and metadata.
@@ -352,3 +357,24 @@ The tool includes `promptSnippet` and `promptGuidelines` so the LLM knows when a
 | `@earendil-works/pi-coding-agent` | Extension API, theme types                       |
 | `@earendil-works/pi-tui`          | TUI primitives: Editor, KeybindingsManager, etc. |
 | `@sinclair/typebox`               | JSON Schema definitions for tool parameters      |
+
+## Development
+
+```bash
+npm test            # keystroke, wrapping, and program-status tests
+npm run typecheck   # tsc --noEmit
+npm run preview     # render the panel to stdout without launching pi
+```
+
+See [AGENTS.md](./AGENTS.md) for the module layout, behavioral contracts, and the
+rules that keep the panel testable.
+
+## Credits
+
+**Original project** — [`ask-user-question`](https://github.com/emanuelcasco/pi-mono-extensions/tree/main/extensions/ask-user-question)
+by [Emanuel Casco](https://github.com/emanuelcasco), part of [pi-mono-extensions](https://github.com/emanuelcasco/pi-mono-extensions). The form engine, the three question types, the keyboard model, and the panel design are his work. MIT licensed, Copyright 2026 Emanuel Casco — see [LICENSE.md](./LICENSE.md).
+Git history before `b950442` (upstream v1.8.0) is preserved from that project; the
+`upstream` remote still points at it.
+
+**This fork** — maintained by [Le Minh Tri (@ansidev)](https://github.com/ansidev).
+Work done here: standalone packaging and repo setup, the `preview` renderer for inspecting the panel outside pi, program-status plus `herdr:blocked` reporting, and the program-status regression tests. Everything else — the no-truncation wrapping, the `allowComment` row, the blank-`Other` rephrase signal, the keystroke and wrapping test suites — came from upstream.

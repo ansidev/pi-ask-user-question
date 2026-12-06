@@ -1,0 +1,137 @@
+# AGENTS.md
+
+Working notes for AI coding agents in this repository. Read this before touching
+code. It describes what the extension is, how the modules fit together, and the
+rules that keep the panel testable.
+
+## What this project is
+
+A standalone fork of the `ask-user-question` extension from
+[emanuelcasco/pi-mono-extensions](https://github.com/emanuelcasco/pi-mono-extensions)
+(path `extensions/ask-user-question`), extracted with `git subtree split`.
+
+It is a **pi** extension that registers a single tool, `ask_user_question`. The
+LLM calls it with a list of typed questions; the extension renders an interactive
+TUI form (radio / checkbox / text) and returns structured answers. In UIs without
+a custom-component surface it degrades to sequential `select` / `input` dialogs.
+
+Attribution and license terms live in [NOTICE.md](./NOTICE.md) and
+[LICENSE.md](./LICENSE.md). Upstream is still available as the `upstream` remote.
+
+## Commands
+
+```bash
+npm test        # tsx --test '__tests__/**/*.test.ts' — real keystrokes, layout invariants
+npm run typecheck   # tsc --noEmit (strict, NodeNext, no emit)
+npm run preview     # render the panel to stdout without launching pi
+npm run preview -- --width 40 --scenario checkbox --keys " ,down, "
+```
+
+`npm run preview` is the fastest way to eyeball a layout change: it steps the panel
+one key at a time and prints a frame after each press. Reach for it before
+launching a full pi session.
+
+No build step, no bundler. `pi` loads `./index.ts` directly (see `package.json →
+pi.extensions`). Imports use `./x.js` specifiers even though the sources are `.ts` —
+that is `NodeNext` resolution, not a typo.
+
+## Module layout
+
+| File         | Role                                                              |
+| ------------ | ----------------------------------------------------------------- |
+| `index.ts`   | Tool registration, result formatting, `renderCall`/`renderResult`  |
+| `schema.ts`  | Typebox params, types, `normalize()`, rephrase signal             |
+| `state.ts`   | `AnswerStore` — all mutable form state; `formatAnswer()`          |
+| `form.ts`    | Interactive TUI panel; `runTuiForm()`, `blockedMessage()`          |
+| `dialog.ts`  | Fallback `select`/`input` dialog flow for non-TUI hosts           |
+| `__tests__/` | Keystroke, wrapping, and program-status regression tests          |
+| `scripts/`   | `preview.ts`, the standalone renderer                             |
+| `.kiro/`     | Spec-driven artifacts for the `blocked-status` feature            |
+
+**The layering is load-bearing.** `schema.ts` and `state.ts` must stay free of TUI
+imports so they unit-test in isolation. Only `form.ts` and `dialog.ts` may import
+from `@earendil-works/pi-tui`. If you need a TUI type in `state.ts`, you are
+putting logic in the wrong file.
+
+## Behavioral contracts
+
+These are the things users and tests depend on. Changing them is a breaking change,
+not a refactor.
+
+- **Never truncate.** Prompts, option labels, descriptions, tab labels, review
+  values, and comments render in full. Content wider than the panel wraps onto
+  continuation lines that inherit the leading indent. Wrapping goes through
+  pi-tui's `wrapTextWithAnsi` so ANSI colors survive line breaks and CJK glyphs
+  measure correctly; a single over-long word is broken, not clipped.
+- **`Space` is the only toggle on checkbox questions.** `Enter` always means
+  "done here" and advances — it never toggles the focused option. On `Other` and
+  `✎` rows, `Enter` opens the editor instead of advancing.
+- **Blank `Other` is a rephrase request, not an empty answer.** It returns
+  `REPHRASE_SIGNAL`, sets `needsRephrase: true` on the answer, and appends a
+  trailing note telling the LLM to reformulate instead of re-asking.
+- **Keybindings resolve through pi's `KeybindingsManager`**, never hardcoded
+  escape sequences. Tests and `preview.ts` stub the manager with pi's defaults.
+- **Cancellation is real.** The panel subscribes to the turn's `AbortSignal`;
+  aborting closes it and returns a cancelled result rather than blocking the
+  terminal. Cancelling any fallback dialog cancels the whole form.
+- **`executionMode: "sequential"`** on the tool is intentional — the form owns the
+  terminal, so concurrent calls would fight over it.
+
+## Program status / blocked reporting
+
+While the full-screen form waits, the extension reports `blocked` twice to cover
+both families of status-aware terminals:
+
+1. Program status `blocked`, kind `question` (OSC 7501) — read by herdr-core, Rex,
+   and other modern terminals. `pi` clears it when the form resolves.
+2. `herdr:blocked` on pi's extension event bus — herdr 0.9.5 predates program
+   status and reads agent state from its bundled integration instead.
+
+Message precedence: form title → first question's prompt → its label
+(`blockedMessage()` in `form.ts`).
+
+Both reports are emitted from the **mount callback** passed to `runTuiForm`, not
+before or after the `await` — announcing earlier would also fire for the dialog
+fallback, announcing later would reach hosts after the answer was already given.
+Both are best-effort: a host without the bus, or a listener that throws, must never
+break the question. The `finally` clears the bus announcement.
+
+## Testing
+
+Tests import `form.ts` directly (`runTuiForm`) and drive it with real escape
+sequences through a stubbed `ctx.ui.custom`, a pass-through theme, and fixed
+terminal dimensions. There is no snapshot harness and no DOM — assertions read the
+rendered frame text.
+
+- `keys.test.ts` — navigation, selection, `Enter` vs `Space`, editors, cancel.
+- `wrapping.test.ts` — no truncation, hanging indent, CJK width, long words.
+- `blocked-status.test.ts` / `blocked-announce.test.ts` — both reports, message
+  precedence, and that both clear.
+
+When you fix a panel bug, add a keystroke test that reproduces it. When you change
+a layout constant, `wrapping.test.ts` is where it will show up.
+
+## Conventions
+
+- TypeScript strict, ESM, `NodeNext`. No `any` in public surfaces; the typebox
+  schema and the matching `interface`s in `schema.ts` must stay in sync.
+- Node's built-in `node:test`, not a framework. `describe` / `test` / `assert`.
+- Comments explain *why* a non-obvious decision was made, not what the line does.
+- `CHANGELOG.md` follows changesets style (Unreleased → patch/minor). Add an entry
+  for anything user-visible.
+- Treat `@earendil-works/pi-*` as peer dependencies that move with pi's releases;
+  bump them together, never one in isolation.
+
+## Fork maintenance
+
+`git subtree split` means history before `b950442` (upstream v1.8.0) carries the
+original authors — do not rewrite it. To pull upstream changes:
+
+```bash
+git fetch upstream
+git subtree split -P extensions/ask-user-question -b upstream-standalone
+git log --oneline upstream-standalone
+```
+
+Keep `NOTICE.md` accurate when you rebase onto a newer upstream tag, and never
+strip Emanuel Casco's copyright from `LICENSE.md`.

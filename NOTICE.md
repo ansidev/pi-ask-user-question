@@ -7,7 +7,7 @@ specifically the path `extensions/ask-user-question`.
 Git history was extracted with `git subtree split`, so commits up to
 `b950442` (upstream v1.8.0) carry their original authors.
 
-Upstream is MIT licensed — see [LICENCE.md](./LICENCE.md),
+Upstream is MIT licensed — see [UPSTREAM-LICENCE.md](./UPSTREAM-LICENCE.md),
 Copyright 2026 Emanuel Casco.
 
 Upstream remains available as the `upstream` git remote:
