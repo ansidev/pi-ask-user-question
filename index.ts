@@ -23,7 +23,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { runDialogForm } from "./dialog.js";
-import { runTuiForm } from "./form.js";
+import { blockedMessage, runTuiForm } from "./form.js";
 import {
 	type AskUserQuestionInput,
 	AskUserQuestionParams,
@@ -34,6 +34,23 @@ import {
 import { formatAnswer } from "./state.js";
 
 const CHECK = "✓";
+
+/**
+ * Announce the blocked wait on pi's extension event bus.
+ *
+ * Hosts that predate program status (herdr 0.9.5 TUI) cannot read OSC 7501 and
+ * take pi's agent state from their own integration asset instead, which reacts
+ * only to this event. A host without the bus, or a listener that throws, must
+ * never break the question itself — reporting is best effort.
+ */
+function announceBlocked(pi: ExtensionAPI, data: { active: boolean; label?: string }): void {
+	try {
+		const events = (pi as { events?: { emit?: (name: string, payload: unknown) => void } }).events;
+		events?.emit?.("herdr:blocked", data);
+	} catch {
+		// Ignored: the form is what the user is waiting on, not the status report.
+	}
+}
 
 function errorResult(msg: string): { content: { type: "text"; text: string }[]; details: FormResult } {
 	return {
@@ -81,27 +98,34 @@ Use this tool when you need user input to proceed — for clarifying requirement
 
 			const questions = normalize(input.questions);
 
-			// ctx.ui.custom resolves to undefined outside the interactive TUI.
-			const result =
-				(await runTuiForm(ctx, input.title, input.description, questions, signal)) ??
-				(await runDialogForm(ctx, input.title, questions, signal));
+			// The form opts into program status for OSC 7501 terminals; this event is
+			// what event-bus hosts listen to for the same wait.
+			announceBlocked(pi, { active: true, label: blockedMessage(input.title, questions) });
+			try {
+				// ctx.ui.custom resolves to undefined outside the interactive TUI.
+				const result =
+					(await runTuiForm(ctx, input.title, input.description, questions, signal)) ??
+					(await runDialogForm(ctx, input.title, questions, signal));
 
-			if (result.cancelled) {
-				return {
-					content: [{ type: "text", text: signal?.aborted ? "Form aborted" : "User cancelled the form" }],
-					details: result,
-				};
+				if (result.cancelled) {
+					return {
+						content: [{ type: "text", text: signal?.aborted ? "Form aborted" : "User cancelled the form" }],
+						details: result,
+					};
+				}
+
+				const lines = result.answers.map((a) => {
+					const q = questions.find((x) => x.id === a.id);
+					return formatAnswer(a, q?.label || a.id);
+				});
+				if (result.answers.some((a) => a.needsRephrase)) {
+					lines.push("", "Note: rephrase or split the flagged question(s) instead of asking again as written.");
+				}
+
+				return { content: [{ type: "text", text: lines.join("\n") }], details: result };
+			} finally {
+				announceBlocked(pi, { active: false });
 			}
-
-			const lines = result.answers.map((a) => {
-				const q = questions.find((x) => x.id === a.id);
-				return formatAnswer(a, q?.label || a.id);
-			});
-			if (result.answers.some((a) => a.needsRephrase)) {
-				lines.push("", "Note: rephrase or split the flagged question(s) instead of asking again as written.");
-			}
-
-			return { content: [{ type: "text", text: lines.join("\n") }], details: result };
 		},
 
 		// ── Custom rendering ─────────────────────────────────────────────────
