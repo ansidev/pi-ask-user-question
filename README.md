@@ -313,10 +313,11 @@ support are unaffected.
 
 The same wait is announced as `herdr:blocked` on pi's extension event bus, which is
 how herdr 0.9.5 reports pi as blocked: that version predates OSC 7501 and takes its
-agent state from its bundled pi integration instead. The announcement carries the
-same message, clears in a `finally`, and is ignored when no host listens — so one
-wait is reported to both families of terminals without the extension knowing which
-one is running.
+agent state from its bundled pi integration instead. The announcement is emitted as
+the panel mounts, so it covers the whole wait rather than arriving with the answer;
+it carries the same message, clears in a `finally`, and is ignored when no host
+listens — so one wait is reported to both families of terminals without the extension
+knowing which one is running.
 
 ## Module Layout
 

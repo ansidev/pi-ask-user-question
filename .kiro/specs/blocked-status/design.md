@@ -6,7 +6,7 @@
 
 **Users**: Developers running pi inside herdr-core (Herdr desktop), Rex, any terminal that renders program status, and herdr-tui 0.9.5, which reads agent state from its own integration asset instead.
 
-**Impact**: Changes the current behavior of one call site — the form's custom component now opts into blocked reporting — and adds one announcement around the tool's resolve path, plus the tests and documentation that keep both there. The fallback dialog flow, question schema, answer storage, and result formatting are unchanged.
+**Impact**: Changes the current behavior of one call site — the form's custom component now opts into blocked reporting — and adds one announcement at the moment that component mounts, plus the tests and documentation that keep both there. The fallback dialog flow, question schema, answer storage, and result formatting are unchanged.
 
 ### Goals
 
@@ -27,7 +27,7 @@
 ### This Spec Owns
 
 - The `blocked` option passed to the form's `ctx.ui.custom()` call in `form.ts`.
-- The announcement emitted on the extension event bus around the tool's resolve path in `index.ts`.
+- The announcement emitted on the extension event bus from the form's mount callback in `index.ts`.
 - The message-derivation rule: trimmed title → first question prompt → first question label → `"Waiting for your answer"`.
 - The unit tests that capture and assert both reporting paths, and the README/CHANGELOG note for the user-visible behavior.
 
@@ -62,7 +62,7 @@ The extension is a single pi tool (`index.ts`) with four collaborators: `schema.
 
 `form.ts` builds the whole panel inside one `ctx.ui.custom<FormResult>(factory)` call and resolves through `done()`; abort handling funnels through the same `finish()` path. There is no other custom UI surface, so one option covers the program-status half of the feature.
 
-The second half lives one level up: `index.ts` owns the tool call, so it is the only place that knows when a wait starts and ends for both the TUI form and the dialog fallback. The announcement is emitted there, around the resolve path, and cleared in `finally` so an abort or a throw cannot leave a host stuck on blocked.
+The second half lives one level up: `index.ts` owns the tool call, so it is the only place that knows when a wait starts and ends for both the TUI form and the dialog fallback. Timing is the subtle part, because `runTuiForm()` awaits a mount that happens later: announcing before the call would also fire for the dialog fallback that never mounts (req 3.1, 5.5), and announcing after the `await` returns would reach hosts only once the answer was already given (req 5.1, 5.2). So `runTuiForm()` takes an optional `onMount` callback, invoked as the first statement of the `ctx.ui.custom()` factory — the one point that runs if and only if a custom surface really mounted. The clear is emitted in `finally` around the mounted-result path so an abort or a throw cannot leave a host stuck on blocked.
 
 **Two transports, one wait.** Hosts differ in what they can read, so the same wait is reported twice, through channels that cost nothing when absent:
 
@@ -90,7 +90,7 @@ graph TB
 ```
 
 **Architecture Integration**:
-- Selected pattern: direct opt-in at the single custom-UI call site for program status, plus one announcement around the tool's resolve path for event-based hosts; no adapter, wrapper, or new layer.
+- Selected pattern: direct opt-in at the single custom-UI call site for program status, plus one announcement from the form's mount callback for event-based hosts; no adapter, wrapper, or new layer.
 - Domain/feature boundaries: the extension declares intent; pi core owns the program-status lifecycle; the host integration owns the socket call; the terminal owns presentation.
 - Existing patterns preserved: single `runTuiForm()` entry, `finish()`/`settled` resolution, stubbed `ctx.ui` in tests.
 - New components rationale: none — one helper function, one announcement, and test files.
@@ -123,8 +123,8 @@ graph TB
 
 ### Modified Files
 
-- `form.ts` — add an exported `blockedMessage()` helper near the top-level utilities, and pass `{ blocked: { kind: "question", message: blockedMessage(title, questions) } }` as the second argument of the existing `ctx.ui.custom()` call. No signature changes to `runTuiForm()`. The helper is exported so the constant fallback branch (unreachable through `runTuiForm`, because normalization always assigns a label) can be asserted directly.
-- `index.ts` — emit `herdr:blocked` with `{ active: true, label: blockedMessage(input.title, questions) }` immediately before the form/dialog resolve path, and `{ active: false }` in a `finally`. The emit goes through one small helper that tolerates a host without `pi.events` and swallows a throwing listener, so the tool call never fails because a status announcement did. No other file changes.
+- `form.ts` — add an exported `blockedMessage()` helper near the top-level utilities, and pass `{ blocked: { kind: "question", message: blockedMessage(title, questions) } }` as the second argument of the existing `ctx.ui.custom()` call. `runTuiForm()` gains one optional trailing parameter, `onMount?: () => void`, called as the first statement inside the factory and before the component is built; every existing caller keeps working unchanged. The helper is exported so the constant fallback branch (unreachable through `runTuiForm`, because normalization always assigns a label) can be asserted directly.
+- `index.ts` — pass an `onMount` callback to `runTuiForm()` that emits `herdr:blocked` with `{ active: true, label: blockedMessage(input.title, questions) }`, and emit `{ active: false }` in a `finally` around the mounted-result path, guarded by a flag so the clear is emitted only when the active announcement was. Announcing before the call (also fires for the dialog fallback) and announcing after the `await` (hosts learn only after the answer) are both wrong; see Architecture. The emit goes through one small helper that tolerates a host without `pi.events` and swallows a throwing listener, so the tool call never fails because a status announcement did. No other file changes.
 - `README.md`, `CHANGELOG.md` — one short note each that pi reports blocked status while the form waits, naming both host families. These are outside the task graph: the task-generation rules exclude documentation tasks, so the note is handled at review time rather than as an executable task.
 
 ## System Flows
@@ -160,8 +160,8 @@ Key decisions: the option is supplied once, at mount; pi keeps the status in eff
 | 3.4 | No report from other surfaces | File structure boundary | — | — |
 | 4.1 – 4.4 | Automated assertions on option and message | `__tests__/blocked-status.test.ts` | stub `ctx.ui.custom` | Mount in test |
 | 4.5 | Automated assertions on the announcement | `__tests__/blocked-announce.test.ts` | stub `pi.events` | Tool call in test |
-| 5.1, 5.2 | Announce blocked once, carrying the derived message | `announceBlocked` in `index.ts` | `pi.events.emit("herdr:blocked", { active, label })` | Announce → form waits |
-| 5.3, 5.4 | Clear exactly once on submit, cancel, or abort | `index.ts` `finally` around the resolve path | same | Done → clear |
+| 5.1, 5.2 | Announce blocked once, carrying the derived message, while the form waits | `onMount` callback wired in `index.ts`, invoked by `runTuiForm` | `pi.events.emit("herdr:blocked", { active, label })` | Mount → announce → form waits |
+| 5.3, 5.4 | Clear exactly once on submit, cancel, or abort | `index.ts` `finally` around the mounted-result path | same | Done → clear |
 | 5.5 | No announcement when no form renders | `index.ts` early returns, reuse of existing guards | — | Guard flow |
 | 5.6 | No event API or a throwing listener does not fail the call | `announceBlocked` guard | optional call, caught | — |
 
@@ -187,7 +187,7 @@ Key decisions: the option is supplied once, at mount; pi keeps the status in eff
 **Responsibilities & Constraints**
 - Owns the only `ctx.ui.custom()` invocation in the extension.
 - Supplies a static `blocked` option at mount; performs no status emission, polling, or teardown.
-- Keeps the existing signature: `(ctx, title, description, questions, signal)`.
+- Accepts an optional `onMount?: () => void` and calls it as the first statement inside the factory, before the component is built. That callback is the form's only reporting hook: it runs exactly when the panel really mounts, which is neither before `ctx.ui.custom()` is called nor after it resolves. Existing callers that omit it are unaffected.
 
 **Dependencies**
 - Inbound: `index.ts` tool entry — invokes the form for interactive hosts (P0).
@@ -262,8 +262,8 @@ pi.events.emit("herdr:blocked", { active: true, label: <blockedMessage> });
 pi.events.emit("herdr:blocked", { active: false });
 ```
 
-- Preconditions: called only after the tool has decided a UI will be shown (`ctx.hasUI`, at least one question, signal not already aborted).
-- Postconditions: the clear is emitted on every path, including a throwing form or an abort.
+- Preconditions: the active announcement is emitted only from the form's mount callback, so the existing guards (`ctx.hasUI`, at least one question, signal not already aborted) plus an actual `ctx.ui.custom()` factory invocation all had to hold; a host that resolves `undefined` for the custom surface announces nothing.
+- Postconditions: the clear is emitted exactly once on every path where the active announcement was emitted, including a throwing form or an abort; when no active announcement was emitted, no clear is either.
 - Invariants: the label matches the message used for program status, so both hosts name the same question.
 
 #### blocked-status.test.ts
@@ -292,7 +292,9 @@ pi.events.emit("herdr:blocked", { active: false });
 
 **Responsibilities & Constraints**
 - Drives the tool's `execute` through a stub `pi` object (`registerTool` capture + `events.emit` capture) and a stub `ctx.ui` whose `custom` mounts the real panel.
-- Asserts one `active: true` with the derived label, then one `active: false`, for submit and for cancel.
+- Asserts one `active: true` with the derived label, then one `active: false`, for submit, for cancel, and for an abort while the form waits.
+- Asserts the announcement already exists while the panel is mounted and unanswered — after the mount and before any key is pressed — not merely that the pair appears once the tool call returns; that ordering is what requirement 5.1 and 5.2 mean in practice.
+- Asserts a dialog-fallback host (custom surface resolves `undefined`, dialogs answer) announces nothing, so the mount-time wiring cannot regress into announcing for a wait the extension does not own.
 - Asserts no announcement for `!ctx.hasUI`, empty questions, and a pre-aborted signal, and that a host without `pi.events` still completes.
 - Does not assert terminal rendering or the host-side socket call.
 

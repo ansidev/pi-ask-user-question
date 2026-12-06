@@ -98,13 +98,24 @@ Use this tool when you need user input to proceed — for clarifying requirement
 
 			const questions = normalize(input.questions);
 
-			// ctx.ui.custom resolves to undefined outside the interactive TUI.
-			const formResult = await runTuiForm(ctx, input.title, input.description, questions, signal);
+			// The form mounts asynchronously, so the wait is announced from the mount
+			// callback: announcing before this call would also fire for the dialog
+			// fallback, and announcing after the await would reach hosts once the
+			// answer was already given.
+			let announced = false;
+			const formResult = await runTuiForm(
+				ctx,
+				input.title,
+				input.description,
+				questions,
+				signal,
+				() => {
+					announced = true;
+					announceBlocked(pi, { active: true, label: blockedMessage(input.title, questions) });
+				},
+			);
 
 			if (formResult !== undefined) {
-				// The form mounted; opt into program status for OSC 7501 terminals and
-				// announce on the event bus for herdr 0.9.5 (which predates program status).
-				announceBlocked(pi, { active: true, label: blockedMessage(input.title, questions) });
 				try {
 					if (formResult.cancelled) {
 						return {
@@ -123,7 +134,7 @@ Use this tool when you need user input to proceed — for clarifying requirement
 
 					return { content: [{ type: "text", text: lines.join("\n") }], details: formResult };
 				} finally {
-					announceBlocked(pi, { active: false });
+					if (announced) announceBlocked(pi, { active: false });
 				}
 			}
 

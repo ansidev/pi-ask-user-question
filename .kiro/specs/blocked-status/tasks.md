@@ -28,14 +28,16 @@
   - Run the full suite and typecheck; confirm the existing keys and wrapping tests still pass.
   - Optional manual step, prerequisite: a herdr-core host plus its `hc` CLI — confirm `hc get <terminal>` reports `status.state == "blocked"` while the form waits and reverts after answering and after cancelling; record an explicit skip if no such host is available.
   - Observable: suite and typecheck green, non-reporting paths confirmed, manual check recorded or explicitly skipped.
+  - _Manual E2E: skipped — this environment has no herdr-core host with `hc` and no herdr-tui 0.9.5. Both transports still need one manual confirmation: `hc get <terminal>` showing `status.state == "blocked"` while the form waits, and the 0.9.5 integration showing pi as blocked for the whole wait. The event-bus timing regression fixed in task 5 is exactly what only a real host would have caught._
   - _Requirements: 3.1, 3.2, 3.3_
 
 - [x] 5. Announce blocked status on the extension event bus
-  - Add a small helper in the tool entry that emits `herdr:blocked` with `{ active: true, label }` using the same `blockedMessage()` output, and `{ active: false }` in a `finally` around the form/dialog resolve path.
+  - Add a small helper in the tool entry that emits `herdr:blocked` with `{ active: true, label }` using the same `blockedMessage()` output, from the form's mount callback (`runTuiForm`'s `onMount`, called as the first statement of the `ctx.ui.custom` factory), and `{ active: false }` in a `finally` around the mounted-result path.
   - Keep the helper tolerant: a host without `pi.events`, or a listener that throws, must not fail the tool call.
   - Leave the early returns untouched so nothing is announced when no form renders.
-  - Add a test file that drives the registered tool through a stub event bus and asserts one active announcement with the derived label and one clear, for both submit and cancel, plus the no-announcement and no-events paths.
-  - Observable: `npm run test` passes, and fails if the active announcement, the clear, or the no-announcement guard is removed.
+  - Add a test file that drives the registered tool through a stub event bus and asserts one active announcement with the derived label and one clear, for both submit and cancel, plus the no-announcement and no-events paths, plus one assertion that the active announcement is already present while the panel is mounted and unanswered.
+  - Observable: `npm run test` passes, and fails if the active announcement, the clear, the no-announcement guard, or the mount-time ordering is removed.
+  - _Implementation Notes: the announcement must not be emitted before `runTuiForm()` (it would also fire for the dialog fallback, breaking req 3.1 and 5.5) nor after its `await` resolves (hosts would learn only once the answer was given, breaking req 5.1 and 5.2). Both mistakes passed an assertion set that only compared the final pair, so the ordering assertion is part of the task, not a nicety._
   - _Boundary: index.ts announce helper + __tests__/blocked-announce.test.ts_
   - _Depends: 2_
   - _Requirements: 1.2, 2.5, 4.5, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6_

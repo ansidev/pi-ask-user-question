@@ -118,6 +118,83 @@ describe("blocked announcement for event-based hosts", () => {
 		assert.equal((result.details as { cancelled: boolean }).cancelled, false);
 	});
 
+	test("announces the block while the form is still waiting, before any answer", async () => {
+		const h = harness();
+		const state: { panel?: { handleInput(d: string): void } } = {};
+		const pending = h.tool.execute(
+			undefined as never,
+			{ questions: [COLOR], title: "Color Preference" } as never,
+			undefined as never,
+			undefined as never,
+			makeCtx(state) as never,
+		);
+		await flush();
+
+		// The panel is open and unanswered: the host must already know pi is waiting,
+		// and nothing may withdraw that while the user is still reading the form.
+		assert.ok(state.panel, "the panel mounted");
+		assert.deepEqual(h.announcements, [
+			{ event: "herdr:blocked", data: { active: true, label: "Color Preference" } },
+		]);
+
+		state.panel!.handleInput(ENTER);
+		await pending;
+		assert.deepEqual(
+			h.announcements.map((a) => a.data.active),
+			[true, false],
+		);
+	});
+
+	test("announces nothing on the dialog fallback for non-TUI hosts", async () => {
+		const h = harness();
+		// hasUI is true, but there is no custom-component surface, so the tool drives
+		// the same form through ctx.ui dialogs. Those report blocked natively.
+		const ctx = {
+			hasUI: true,
+			mode: "rpc",
+			ui: {
+				custom: async () => undefined,
+				select: async () => "Red",
+				input: async () => undefined,
+			},
+		} as never;
+		const result = await h.tool.execute(
+			undefined as never,
+			{ questions: [COLOR] } as never,
+			undefined as never,
+			undefined as never,
+			ctx,
+		);
+		assert.deepEqual(h.announcements, []);
+		assert.equal((result.details as { cancelled: boolean }).cancelled, false);
+	});
+
+	test("clears the block when the form is aborted mid-wait", async () => {
+		const h = harness();
+		const controller = new AbortController();
+		const state: { panel?: { handleInput(d: string): void } } = {};
+		const pending = h.tool.execute(
+			undefined as never,
+			{ questions: [COLOR], title: "Color Preference" } as never,
+			controller.signal as never,
+			undefined as never,
+			makeCtx(state) as never,
+		);
+		await flush();
+		assert.deepEqual(
+			h.announcements.map((a) => a.data.active),
+			[true],
+		);
+
+		controller.abort();
+		const result = await pending;
+		assert.deepEqual(
+			h.announcements.map((a) => a.data.active),
+			[true, false],
+		);
+		assert.equal((result.details as { cancelled: boolean }).cancelled, true);
+	});
+
 	test("clears the block when the form is cancelled", async () => {
 		const { announcements, result } = await runForm([COLOR], "Color Preference", [ESC]);
 		assert.deepEqual(

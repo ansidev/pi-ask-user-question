@@ -76,7 +76,7 @@ function editorTheme(theme: Theme): EditorTheme {
  * instead of ever being empty. Exported for tests: the final fallback is not
  * reachable through `runTuiForm`, because normalization always assigns a label.
  */
-export function blockedMessage(title: string | undefined, questions: NormalizedQuestion[]): string {
+export function blockedMessage(title: string | undefined, questions: ReadonlyArray<NormalizedQuestion>): string {
 	const trimmed = title?.trim();
 	if (trimmed) return trimmed;
 	const first = questions[0];
@@ -89,12 +89,18 @@ export async function runTuiForm(
 	description: string | undefined,
 	questions: NormalizedQuestion[],
 	signal?: AbortSignal,
+	onMount?: () => void,
 ): Promise<FormResult | undefined> {
 	const isMulti = questions.length > 1;
 	const totalTabs = questions.length + (isMulti ? 1 : 0); // +1 for Submit tab
 
 	return await ctx.ui.custom<FormResult>(
 		(tui, theme, kb: KeybindingsManager, done) => {
+		// The factory runs only when the host actually mounts a custom surface, so
+		// this is the one point that knows a wait is starting and a dialog fallback
+		// is not. Reporters hook in here rather than around the await below.
+		onMount?.();
+
 		const store = new AnswerStore(questions);
 
 		let currentTab = 0;
