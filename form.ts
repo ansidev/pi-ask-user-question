@@ -2,11 +2,14 @@
  * Interactive TUI form for ask-user-question.
  *
  * All key handling goes through the KeybindingsManager so user overrides in
- * keybindings.json apply here too.
+ * keybindings.json apply here too. The panel budgets its frame against the
+ * terminal height: the host pins the viewport to the bottom (regular mode) or
+ * keeps the last rows (fullscreen), so an over-tall panel loses its top for good.
  */
 
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
+	CURSOR_MARKER,
 	Editor,
 	type EditorTheme,
 	type KeybindingsManager,
@@ -29,6 +32,42 @@ const SYM = {
 /** Editing target within a question. */
 type EditMode = "other" | "comment" | null;
 
+/** Pinned regions, listed in the order they are given up when space runs out. */
+type ChromeRegion = "description" | "title" | "tabs" | "prompt";
+const DROP_ORDER: readonly ChromeRegion[] = ["description", "title", "tabs", "prompt"];
+
+/** pi's own default when a host cannot report a height. */
+const FALLBACK_ROWS = 24;
+
+/** One addressable slice of the body. Option rows carry their row index. */
+interface BodyBlock {
+	lines: string[];
+	row?: number;
+}
+
+interface BodyLayout {
+	blocks: BodyBlock[];
+	rowStarts: number[];
+	total: number;
+}
+
+interface BodyWindow {
+	lines: string[];
+	start: number;
+	end: number;
+	clipped: boolean;
+}
+
+/**
+ * A navigation effect that needs the rendered layout (and therefore the width)
+ * to resolve. Key handling only records the intent; `render` applies it.
+ */
+type PendingScroll =
+	| { kind: "row"; row: number }
+	| { kind: "page"; dir: -1 | 1 }
+	| { kind: "line"; delta: number }
+	| { kind: "edge"; to: "start" | "end" };
+
 /**
  * Wrap text to a visible width, never truncating.
  *
@@ -41,18 +80,70 @@ function wrapText(text: string, maxWidth: number): string[] {
 }
 
 /**
+ * Emit `text` with its leading indent repeated on every continuation line, so
+ * wrapped content stays aligned under its first line instead of at column 0.
+ */
+function wrapIndented(text: string, maxW: number): string[] {
+	const indent = /^[ \t]*/.exec(text)?.[0] ?? "";
+	const body = text.slice(indent.length);
+	return wrapText(body, Math.max(1, maxW - visibleWidth(indent))).map((line) => `${indent}${line}`);
+}
+
+/**
  * Emit `prefix + body`, wrapping the body and indenting continuation lines to
  * `continuation` so wrapped text stays visually attached to its label.
  */
-function addHanging(
-	add: (s: string) => void,
-	maxW: number,
-	prefix: string,
-	body: string,
-	continuation: string,
-): void {
-	const wrapped = wrapText(body, Math.max(1, maxW - visibleWidth(prefix)));
-	wrapped.forEach((line, i) => add(i === 0 ? `${prefix}${line}` : `${continuation}${line}`));
+function wrapHanging(maxW: number, prefix: string, body: string, continuation: string): string[] {
+	return wrapText(body, Math.max(1, maxW - visibleWidth(prefix))).map((line, i) =>
+		i === 0 ? `${prefix}${line}` : `${continuation}${line}`,
+	);
+}
+
+/** Live terminal height, falling back to pi's own default. */
+function resolveRows(tui: { terminal: { rows: number } }): number {
+	const rows = tui.terminal?.rows;
+	return typeof rows === "number" && Number.isFinite(rows) && rows >= 1 ? Math.floor(rows) : FALLBACK_ROWS;
+}
+
+function buildLayout(blocks: BodyBlock[]): BodyLayout {
+	const rowStarts: number[] = [];
+	let line = 0;
+	for (const block of blocks) {
+		if (block.row !== undefined) rowStarts[block.row] = line;
+		line += block.lines.length;
+	}
+	return { blocks, rowStarts, total: line };
+}
+
+function flatten(layout: BodyLayout): string[] {
+	return layout.blocks.flatMap((block) => block.lines);
+}
+
+function maxOffset(layout: BodyLayout, budget: number): number {
+	return Math.max(0, layout.total - Math.max(0, budget));
+}
+
+function clampOffset(layout: BodyLayout, budget: number, offset: number): number {
+	return Math.min(Math.max(0, offset), maxOffset(layout, budget));
+}
+
+function windowBody(layout: BodyLayout, budget: number, offset: number): BodyWindow {
+	const clipped = layout.total > budget;
+	const start = clampOffset(layout, budget, offset);
+	const end = Math.min(layout.total, start + Math.max(0, budget));
+	return { lines: flatten(layout).slice(start, end), start, end, clipped };
+}
+
+/** Nearest row at or above `line`, so a scrolled window keeps a focused row. */
+function rowAtLine(layout: BodyLayout, line: number): number | undefined {
+	let found: number | undefined;
+	for (let row = 0; row < layout.rowStarts.length; row++) {
+		const start = layout.rowStarts[row];
+		if (start === undefined) continue;
+		if (start <= line) found = row;
+		else break;
+	}
+	return found;
 }
 
 function editorTheme(theme: Theme): EditorTheme {
@@ -107,7 +198,13 @@ export async function runTuiForm(
 		let cursorIdx = 0;
 		let editMode: EditMode = null;
 		let editQuestionId: string | null = null;
-		let cachedLines: string[] | undefined;
+		// Rendered-line offset of the visible body window. Needs the width (and so
+		// the wrapping) to be meaningful, so key handlers only record an intent.
+		let scrollOffset = 0;
+		let pendingScroll: PendingScroll | null = null;
+		// The frame is cached because the host renders every frame; the key includes
+		// the terminal height, which the host never signals via invalidate().
+		let cached: { width: number; rows: number; lines: string[] } | undefined;
 
 		// ── Abort wiring ─────────────────────────────────────────────────────
 		let settled = false;
@@ -138,7 +235,7 @@ export async function runTuiForm(
 		const isSubmitTab = () => isMulti && currentTab === questions.length;
 
 		function refresh() {
-			cachedLines = undefined;
+			cached = undefined;
 			tui.requestRender();
 		}
 
@@ -173,6 +270,8 @@ export async function runTuiForm(
 			exitEditMode();
 			currentTab = ((idx % totalTabs) + totalTabs) % totalTabs;
 			cursorIdx = 0;
+			scrollOffset = 0;
+			pendingScroll = null;
 			loadTextEditor();
 			refresh();
 		}
@@ -217,6 +316,37 @@ export async function runTuiForm(
 			}
 		};
 
+		// ── Navigation intents ───────────────────────────────────────────────
+
+		/** Move between rows, wrapping at the ends (requirement: no dead ends). */
+		function moveRow(target: "first" | "last" | "prev" | "next") {
+			const q = curQ();
+			if (!q || q.type === "text") return;
+			const count = rowCount(q);
+			if (count <= 0) return;
+			if (target === "first") cursorIdx = 0;
+			else if (target === "last") cursorIdx = count - 1;
+			else if (target === "prev") cursorIdx = cursorIdx <= 0 ? count - 1 : cursorIdx - 1;
+			else cursorIdx = cursorIdx >= count - 1 ? 0 : cursorIdx + 1;
+			pendingScroll = { kind: "row", row: cursorIdx };
+			refresh();
+		}
+
+		function scrollPage(dir: -1 | 1) {
+			pendingScroll = { kind: "page", dir };
+			refresh();
+		}
+
+		function scrollLine(delta: number) {
+			pendingScroll = { kind: "line", delta };
+			refresh();
+		}
+
+		function scrollEdge(to: "start" | "end") {
+			pendingScroll = { kind: "edge", to };
+			refresh();
+		}
+
 		// ── Input ────────────────────────────────────────────────────────────
 
 		const isTab = (d: string) => kb.matches(d, "tui.input.tab");
@@ -224,6 +354,10 @@ export async function runTuiForm(
 		const isCancel = (d: string) => kb.matches(d, "tui.select.cancel");
 		const isPrevTab = (d: string) => kb.matches(d, "tui.editor.cursorLeft");
 		const isNextTab = (d: string) => kb.matches(d, "tui.editor.cursorRight");
+		const isPageUp = (d: string) => kb.matches(d, "tui.select.pageUp");
+		const isPageDown = (d: string) => kb.matches(d, "tui.select.pageDown");
+		const isHome = (d: string) => kb.matches(d, "tui.editor.cursorLineStart");
+		const isEnd = (d: string) => kb.matches(d, "tui.editor.cursorLineEnd");
 
 		function handleInput(data: string) {
 			// ── Editing "Other..." or a comment ──────────────────────────────
@@ -280,6 +414,12 @@ export async function runTuiForm(
 				else if (isConfirm(data) && store.allRequiredAnswered()) submit(false);
 				else if (isTab(data) || isNextTab(data)) switchTab(0);
 				else if (isPrevTab(data)) switchTab(currentTab - 1);
+				else if (isPageUp(data)) scrollPage(-1);
+				else if (isPageDown(data)) scrollPage(1);
+				else if (isHome(data)) scrollEdge("start");
+				else if (isEnd(data)) scrollEdge("end");
+				else if (kb.matches(data, "tui.select.up")) scrollLine(-1);
+				else if (kb.matches(data, "tui.select.down")) scrollLine(1);
 				return;
 			}
 
@@ -298,13 +438,27 @@ export async function runTuiForm(
 				return;
 			}
 			if (kb.matches(data, "tui.select.up")) {
-				cursorIdx = Math.max(0, cursorIdx - 1);
-				refresh();
+				moveRow("prev");
 				return;
 			}
 			if (kb.matches(data, "tui.select.down")) {
-				cursorIdx = Math.min(rowCount(q) - 1, cursorIdx + 1);
-				refresh();
+				moveRow("next");
+				return;
+			}
+			if (isPageUp(data)) {
+				scrollPage(-1);
+				return;
+			}
+			if (isPageDown(data)) {
+				scrollPage(1);
+				return;
+			}
+			if (isHome(data)) {
+				moveRow("first");
+				return;
+			}
+			if (isEnd(data)) {
+				moveRow("last");
 				return;
 			}
 
@@ -345,85 +499,146 @@ export async function runTuiForm(
 			advance();
 		}
 
-		// ── Render ───────────────────────────────────────────────────────────
+		// ── Body builders ────────────────────────────────────────────────────
 
-		function render(width: number): string[] {
-			if (cachedLines) return cachedLines;
+		/** Shared row renderer for radio and checkbox options. */
+		function rowLines(
+			maxW: number,
+			opts: { marked: boolean; isCursor: boolean; label: string; description?: string; radio: boolean },
+		): string[] {
+			const on = opts.radio ? SYM.radioOn : SYM.checkOn;
+			const off = opts.radio ? SYM.radioOff : SYM.checkOff;
+			const bullet = opts.marked ? theme.fg("accent", on) : theme.fg("dim", off);
+			const pointer = opts.isCursor ? theme.fg("accent", SYM.pointer) : " ";
+			const color = opts.isCursor ? "accent" : opts.marked ? "text" : "muted";
+			const prefix = ` ${pointer} ${bullet} `;
+			const prefixWidth = visibleWidth(prefix);
 
-			const lines: string[] = [];
-			const maxW = Math.min(width, 120);
-			// Never truncates. Content wider than the panel wraps onto continuation
-			// lines, which inherit the leading indent so wrapped text stays aligned
-			// under its first line instead of falling back to column 0.
-			const add = (s: string) => {
-				const indent = /^[ \t]*/.exec(s)?.[0] ?? "";
-				if (!indent) {
-					lines.push(...wrapText(s, maxW));
-					return;
-				}
-				addHanging(add0, maxW, indent, s.slice(indent.length), indent);
-			};
-			const add0 = (s: string) => lines.push(s);
-			const hr = () => lines.push(theme.fg("accent", "─".repeat(maxW)));
-
-			hr();
-
-			if (title) add(` ${theme.fg("accent", theme.bold(title))}`);
-			if (description) add(` ${theme.fg("muted", description)}`);
-			if (title || description) lines.push("");
-
-			if (isMulti) {
-				renderTabs(add, maxW);
-				lines.push("");
-			}
-
-			if (isSubmitTab()) {
-				renderSubmitTab(add, lines, maxW);
-				hr();
-				cachedLines = lines;
-				return lines;
-			}
-
-			const q = curQ();
-			if (!q) {
-				hr();
-				cachedLines = lines;
-				return lines;
-			}
-
-			// Prompt
-			const typeTag = theme.fg(
-				"dim",
-				q.type === "radio" ? "[single-select]" : q.type === "checkbox" ? "[multi-select]" : "[text]",
+			const lines = wrapText(opts.label, Math.max(1, maxW - prefixWidth)).map(
+				(line, i) => `${i === 0 ? prefix : " ".repeat(prefixWidth)}${theme.fg(color, line)}`,
 			);
-			// Reserve room for the type tag so it never forces the prompt to re-wrap.
-			const tagWidth = visibleWidth(typeTag) + 1;
-			const promptLines = wrapText(q.prompt, maxW - 2);
-			const lastFits = visibleWidth(promptLines[promptLines.length - 1] ?? "") + tagWidth <= maxW - 2;
-			promptLines.forEach((line, i) => {
-				const tag = lastFits && i === promptLines.length - 1 ? ` ${typeTag}` : "";
-				add(` ${theme.fg("text", theme.bold(line))}${tag}`);
-			});
-			if (!lastFits) add(` ${typeTag}`);
-			if (q.required) add(` ${theme.fg("warning", "*required")}`);
-			lines.push("");
-
-			if (q.type === "text") renderTextInput(add, q, maxW);
-			else renderOptions(add, lines, q, maxW);
-
-			lines.push("");
-			add(theme.fg("dim", ` ${footerHint(q)}`));
-			hr();
-
-			cachedLines = lines;
+			if (opts.description) {
+				for (const dl of wrapText(opts.description, Math.max(1, maxW - 6))) lines.push(`      ${theme.fg("dim", dl)}`);
+			}
 			return lines;
 		}
 
-		/**
-		 * Tab labels are shown in full. Rather than clipping them, tabs are packed
-		 * into as many rows as needed so every label stays readable.
-		 */
-		function renderTabs(push: (s: string) => void, maxW: number) {
+		function optionsLayout(q: NormalizedQuestion, maxW: number): BodyLayout {
+			const radio = q.type === "radio";
+			const selected = store.getRadio(q.id);
+			const checked = store.getChecked(q.id);
+			const blocks: BodyBlock[] = [];
+
+			q.options.forEach((opt, i) => {
+				blocks.push({
+					row: i,
+					lines: rowLines(maxW, {
+						marked: radio ? selected?.value === opt.value && !selected.wasCustom : checked.has(opt.value),
+						isCursor: i === cursorIdx,
+						label: opt.label,
+						description: opt.description,
+						radio,
+					}),
+				});
+			});
+
+			if (q.allowOther) {
+				const entry = radio ? undefined : store.getCustom(q.id);
+				const marked = radio ? selected?.wasCustom === true : entry != null;
+				const shown = radio
+					? selected?.needsRephrase
+						? "(rephrase requested)"
+						: selected?.value
+					: entry?.needsRephrase
+						? "(rephrase requested)"
+						: entry?.value;
+				blocks.push({
+					row: otherRow(q),
+					lines: rowLines(maxW, {
+						marked,
+						isCursor: cursorIdx === otherRow(q),
+						label: marked && shown ? `Other: ${shown}` : OTHER_LABEL,
+						radio,
+					}),
+				});
+			}
+
+			if (q.allowComment) {
+				const comment = store.getComment(q.id);
+				const isCursor = cursorIdx === commentRow(q);
+				const pointer = isCursor ? theme.fg("accent", SYM.pointer) : " ";
+				const prefix = ` ${pointer} ${theme.fg("dim", SYM.pencil)} `;
+				const label = comment ? `Comment: ${comment}` : "Add a comment";
+				blocks.push({
+					row: commentRow(q),
+					lines: wrapHanging(
+						maxW,
+						prefix,
+						theme.fg(isCursor ? "accent" : "muted", label),
+						" ".repeat(visibleWidth(prefix)),
+					),
+				});
+			}
+
+			if (editMode) {
+				const lines = [""];
+				lines.push(...wrapIndented(` ${theme.fg("muted", editMode === "comment" ? "  Your comment:" : "  Your answer:")}`, maxW));
+				for (const line of editor.render(maxW - 6)) lines.push(...wrapIndented(`   ${line}`, maxW));
+				blocks.push({ lines });
+			}
+
+			return buildLayout(blocks);
+		}
+
+		function textLayout(q: NormalizedQuestion, maxW: number): BodyLayout {
+			const lines: string[] = [];
+			if (q.placeholder && !editor.getText()) lines.push(...wrapIndented(` ${theme.fg("dim", q.placeholder)}`, maxW));
+			for (const line of editor.render(maxW - 4)) lines.push(...wrapIndented(`  ${line}`, maxW));
+			return buildLayout([{ lines }]);
+		}
+
+		function reviewLayout(maxW: number): BodyLayout {
+			const lines: string[] = [];
+			lines.push(...wrapIndented(` ${theme.fg("accent", theme.bold("Review & Submit"))}`, maxW));
+			lines.push("");
+
+			for (const q of questions) {
+				const label = theme.fg("muted", `${q.label}:`);
+				let value: string;
+
+				if (q.type === "radio") {
+					const a = store.getRadio(q.id);
+					value = a
+						? `${a.wasCustom ? theme.fg("dim", "(wrote) ") : ""}${a.label}`
+						: theme.fg("warning", "(unanswered)");
+				} else if (q.type === "checkbox") {
+					const values = store.checkboxDisplay(q);
+					value = values.length ? values.join(", ") : theme.fg("warning", "(unanswered)");
+				} else {
+					const t = store.getText(q.id);
+					value = t || theme.fg("warning", "(unanswered)");
+				}
+
+				// Hanging indent keeps long answers aligned under the first line.
+				lines.push(...wrapHanging(maxW, ` ${label} `, value, "   "));
+				const comment = store.getComment(q.id);
+				if (comment) {
+					lines.push(
+						...wrapHanging(maxW, `   ${theme.fg("dim", `${SYM.pencil} `)}`, theme.fg("dim", comment), "     "),
+					);
+				}
+			}
+
+			lines.push("");
+			if (store.allRequiredAnswered()) lines.push(...wrapIndented(` ${theme.fg("success", "Press Enter to submit")}`, maxW));
+			else lines.push(...wrapIndented(` ${theme.fg("warning", `Required: ${store.missingLabels().join(", ")}`)}`, maxW));
+
+			return buildLayout([{ lines }]);
+		}
+
+		/** Tab labels are shown in full. Rather than clipping them, tabs are packed
+		 * into as many rows as needed so every label stays readable. */
+		function tabLines(maxW: number): string[] {
 			const states = questions.map((q, i) => ({
 				isActive: i === currentTab,
 				answered: store.isAnswered(q),
@@ -449,10 +664,12 @@ export async function runTuiForm(
 			const indent = " ";
 			const budget = Math.max(1, maxW - visibleWidth(indent));
 
+			const out: string[] = [];
 			let row = "";
 			let rowWidth = 0;
 			const flush = () => {
-				if (row) push(`${indent}${row}`);
+				// A single label wider than the panel is wrapped, never clipped.
+				if (row) out.push(...wrapIndented(`${indent}${row}`, maxW));
 				row = "";
 				rowWidth = 0;
 			};
@@ -464,132 +681,226 @@ export async function runTuiForm(
 				rowWidth += sep + tab.width;
 			}
 			flush();
+			return out;
 		}
 
-		function renderSubmitTab(add: (s: string) => void, lines: string[], maxW: number) {
-			add(` ${theme.fg("accent", theme.bold("Review & Submit"))}`);
-			lines.push("");
-
-			for (const q of questions) {
-				const label = theme.fg("muted", `${q.label}:`);
-				let value: string;
-
-				if (q.type === "radio") {
-					const a = store.getRadio(q.id);
-					value = a
-						? `${a.wasCustom ? theme.fg("dim", "(wrote) ") : ""}${a.label}`
-						: theme.fg("warning", "(unanswered)");
-				} else if (q.type === "checkbox") {
-					const values = store.checkboxDisplay(q);
-					value = values.length ? values.join(", ") : theme.fg("warning", "(unanswered)");
-				} else {
-					const t = store.getText(q.id);
-					value = t || theme.fg("warning", "(unanswered)");
-				}
-
-				// Hanging indent keeps long answers aligned under the first line.
-				addHanging(add, maxW, ` ${label} `, value, "   ");
-				const comment = store.getComment(q.id);
-				if (comment) addHanging(add, maxW, `   ${theme.fg("dim", `${SYM.pencil} `)}`, theme.fg("dim", comment), "     ");
-			}
-
-			lines.push("");
-			if (store.allRequiredAnswered()) add(` ${theme.fg("success", "Press Enter to submit")}`);
-			else add(` ${theme.fg("warning", `Required: ${store.missingLabels().join(", ")}`)}`);
-
-			lines.push("");
-			add(theme.fg("dim", " ←→ navigate • Enter submit • Esc cancel"));
-		}
-
-		function renderTextInput(add: (s: string) => void, q: NormalizedQuestion, maxW: number) {
-			if (q.placeholder && !editor.getText()) add(` ${theme.fg("dim", q.placeholder)}`);
-			for (const line of editor.render(maxW - 4)) add(`  ${line}`);
-		}
-
-		/** Shared row renderer for radio and checkbox options. */
-		function renderRow(
-			add: (s: string) => void,
-			maxW: number,
-			opts: { marked: boolean; isCursor: boolean; label: string; description?: string; radio: boolean },
-		) {
-			const on = opts.radio ? SYM.radioOn : SYM.checkOn;
-			const off = opts.radio ? SYM.radioOff : SYM.checkOff;
-			const bullet = opts.marked ? theme.fg("accent", on) : theme.fg("dim", off);
-			const pointer = opts.isCursor ? theme.fg("accent", SYM.pointer) : " ";
-			const color = opts.isCursor ? "accent" : opts.marked ? "text" : "muted";
-			const prefix = ` ${pointer} ${bullet} `;
-			const prefixWidth = visibleWidth(prefix);
-
-			wrapText(opts.label, Math.max(1, maxW - prefixWidth)).forEach((line, i) => {
-				add(`${i === 0 ? prefix : " ".repeat(prefixWidth)}${theme.fg(color, line)}`);
+		function promptLines(q: NormalizedQuestion, maxW: number): string[] {
+			const out: string[] = [];
+			const typeTag = theme.fg(
+				"dim",
+				q.type === "radio" ? "[single-select]" : q.type === "checkbox" ? "[multi-select]" : "[text]",
+			);
+			// Reserve room for the type tag so it never forces the prompt to re-wrap.
+			const tagWidth = visibleWidth(typeTag) + 1;
+			const lines = wrapText(q.prompt, maxW - 2);
+			const lastFits = visibleWidth(lines[lines.length - 1] ?? "") + tagWidth <= maxW - 2;
+			lines.forEach((line, i) => {
+				const tag = lastFits && i === lines.length - 1 ? ` ${typeTag}` : "";
+				out.push(...wrapIndented(` ${theme.fg("text", theme.bold(line))}${tag}`, maxW));
 			});
-			if (opts.description) {
-				for (const dl of wrapText(opts.description, Math.max(1, maxW - 6))) add(`      ${theme.fg("dim", dl)}`);
-			}
+			if (!lastFits) out.push(...wrapIndented(` ${typeTag}`, maxW));
+			if (q.required) out.push(...wrapIndented(` ${theme.fg("warning", "*required")}`, maxW));
+			return out;
 		}
 
-		function renderOptions(add: (s: string) => void, lines: string[], q: NormalizedQuestion, maxW: number) {
-			const radio = q.type === "radio";
-			const selected = store.getRadio(q.id);
-			const checked = store.getChecked(q.id);
-
-			q.options.forEach((opt, i) => {
-				renderRow(add, maxW, {
-					marked: radio ? selected?.value === opt.value && !selected.wasCustom : checked.has(opt.value),
-					isCursor: i === cursorIdx,
-					label: opt.label,
-					description: opt.description,
-					radio,
-				});
-			});
-
-			if (q.allowOther) {
-				const entry = radio ? undefined : store.getCustom(q.id);
-				const marked = radio ? selected?.wasCustom === true : entry != null;
-				const shown = radio
-					? selected?.needsRephrase
-						? "(rephrase requested)"
-						: selected?.value
-					: entry?.needsRephrase
-						? "(rephrase requested)"
-						: entry?.value;
-				renderRow(add, maxW, {
-					marked,
-					isCursor: cursorIdx === otherRow(q),
-					label: marked && shown ? `Other: ${shown}` : OTHER_LABEL,
-					radio,
-				});
-			}
-
-			if (q.allowComment) {
-				const comment = store.getComment(q.id);
-				const isCursor = cursorIdx === commentRow(q);
-				const pointer = isCursor ? theme.fg("accent", SYM.pointer) : " ";
-				const prefix = ` ${pointer} ${theme.fg("dim", SYM.pencil)} `;
-				const label = comment ? `Comment: ${comment}` : "Add a comment";
-				addHanging(add, maxW, prefix, theme.fg(isCursor ? "accent" : "muted", label), " ".repeat(visibleWidth(prefix)));
-			}
-
-			if (editMode) {
-				lines.push("");
-				add(` ${theme.fg("muted", editMode === "comment" ? "  Your comment:" : "  Your answer:")}`);
-				for (const line of editor.render(maxW - 6)) add(`   ${line}`);
-			}
-		}
-
-		function footerHint(q: NormalizedQuestion): string {
+		function footerHint(q: NormalizedQuestion | undefined, clipped: boolean): string {
 			if (editMode) {
 				return editMode === "comment"
 					? "Enter save comment • Esc discard"
 					: "Enter submit • blank = ask to rephrase • Esc go back";
 			}
+			const page = clipped ? "PgUp/PgDn page • Home/End jump • " : "";
 			const nav = isMulti ? "Tab/←→ navigate • " : "";
+			if (isSubmitTab()) return `${page}↑↓ scroll • ←→ navigate • Enter submit • Esc cancel`;
+			if (!q) return `${page}${nav}Esc cancel`;
+			// The editor owns page keys for a text answer, so the footer must not
+			// advertise them there.
 			if (q.type === "text") return `${nav}Enter submit • Esc cancel`;
 			if (q.type === "checkbox") {
 				const done = isMulti ? "next question" : "submit";
-				return `↑↓ navigate • Space toggle • ${nav}Enter ${done} • Esc cancel`;
+				return `${page}↑↓ navigate • Space toggle • ${nav}Enter ${done} • Esc cancel`;
 			}
-			return `↑↓ navigate • ${nav}Enter select • Esc cancel`;
+			return `${page}↑↓ navigate • ${nav}Enter select • Esc cancel`;
+		}
+
+		/** Applies one recorded navigation intent; needs the wrapping to resolve. */
+		function applyPending(layout: BodyLayout, bodyBudget: number): void {
+			const pending = pendingScroll;
+			if (!pending) return;
+			pendingScroll = null;
+
+			// A focus move only anchors the window; it must never re-pick the row,
+			// or a list that fits (offset pinned to 0) would stay on row 0.
+			if (pending.kind === "row") {
+				const clipped = layout.total > bodyBudget;
+				scrollOffset = clipped
+					? clampOffset(layout, bodyBudget, layout.rowStarts[pending.row] ?? 0)
+					: 0;
+				return;
+			}
+
+			// Pagination is only meaningful while content overflows.
+			if (layout.total <= bodyBudget) return;
+
+			if (pending.kind === "page") {
+				scrollOffset = clampOffset(layout, bodyBudget, scrollOffset + pending.dir * Math.max(1, bodyBudget));
+			} else if (pending.kind === "line") {
+				scrollOffset = clampOffset(layout, bodyBudget, scrollOffset + pending.delta);
+			} else {
+				scrollOffset = pending.to === "start" ? 0 : maxOffset(layout, bodyBudget);
+			}
+
+			// After a content scroll, focus follows the window so the two never
+			// disagree (requirement 4.9).
+			if (layout.rowStarts.length > 0) {
+				const row = rowAtLine(layout, scrollOffset);
+				if (row !== undefined) cursorIdx = row;
+			}
+		}
+
+		// ── Render ───────────────────────────────────────────────────────────
+
+		function render(width: number): string[] {
+			const rows = resolveRows(tui);
+			if (cached && cached.width === width && cached.rows === rows) return cached.lines;
+
+			const maxW = Math.min(width, 120);
+			// One row stays free for whatever the host draws under/over the panel.
+			const budget = Math.max(1, rows - 1);
+			const submitTab = isSubmitTab();
+			const q = curQ();
+
+			const chrome: Record<ChromeRegion, string[]> = {
+				title: title ? wrapIndented(` ${theme.fg("accent", theme.bold(title))}`, maxW) : [],
+				description: description ? wrapIndented(` ${theme.fg("muted", description)}`, maxW) : [],
+				tabs: isMulti ? tabLines(maxW) : [],
+				prompt: !submitTab && q ? promptLines(q, maxW) : [],
+			};
+			const kept = new Set<ChromeRegion>(DROP_ORDER);
+
+			const chromeHeight = (): number => {
+				let h = 1; // top rule
+				const hasTitle = kept.has("title") && chrome.title.length > 0;
+				const hasDescription = kept.has("description") && chrome.description.length > 0;
+				if (hasTitle) h += chrome.title.length;
+				if (hasDescription) h += chrome.description.length;
+				if (hasTitle || hasDescription) h += 1;
+				if (kept.has("tabs") && chrome.tabs.length > 0) h += chrome.tabs.length + 1;
+				if (kept.has("prompt") && chrome.prompt.length > 0) h += chrome.prompt.length + 1;
+				return h;
+			};
+
+			const footerFull = wrapIndented(` ${theme.fg("dim", footerHint(q, true))}`, maxW);
+			const footerPlain = wrapIndented(` ${theme.fg("dim", footerHint(q, false))}`, maxW);
+
+			// Give up whole pinned regions until a body line still fits beside the
+			// reserved tail (spacer + footer + bottom rule).
+			const tailHeight = (footerLines: number) => 1 + footerLines + 1;
+			for (const region of DROP_ORDER) {
+				if (chromeHeight() + tailHeight(footerFull.length) + 1 <= budget) break;
+				if (kept.has(region) && chrome[region].length > 0) kept.delete(region);
+			}
+
+			let footer = footerFull;
+			let showFooter = true;
+			let showRule = true;
+			let bodyBudget = budget - chromeHeight() - tailHeight(footer.length);
+			if (bodyBudget < 1) {
+				showFooter = false;
+				footer = [];
+				bodyBudget = budget - chromeHeight() - 2; // spacer + bottom rule
+			}
+			if (bodyBudget < 1) {
+				showRule = false;
+				bodyBudget = budget - chromeHeight() - 1; // spacer only
+			}
+			if (bodyBudget < 1) {
+				// Below the minimum viable frame: the body keeps whatever is left and
+				// the tail is dropped entirely. The caller clamps to >= 1 line.
+				bodyBudget = Math.max(0, budget - chromeHeight());
+				showFooter = false;
+				showRule = false;
+			}
+
+			// The panel forwards keystrokes to the editor whenever it is the active
+			// input surface, so mark it focused: that makes it emit the cursor marker
+			// the window uses to keep the caret line visible.
+			editor.focused = editMode !== null || q?.type === "text";
+
+			const buildBody = (): BodyLayout =>
+				submitTab
+					? reviewLayout(maxW)
+					: q
+						? q.type === "text"
+							? textLayout(q, maxW)
+							: optionsLayout(q, maxW)
+						: buildLayout([]);
+
+			// Row starts and totals never depend on which row holds the cursor, so a
+			// pending intent resolves against this layout and the body is rebuilt once
+			// afterwards to move the focus marker.
+			let layout = buildBody();
+			const hadPending = pendingScroll !== null;
+			applyPending(layout, bodyBudget);
+			if (hadPending) layout = buildBody();
+
+			// Keep the caret's line visible while typing; the editor owns paging
+			// itself, so there is no offset state to honour here.
+			if ((q?.type === "text" || editMode) && layout.total > bodyBudget) {
+				const caret = flatten(layout).findIndex((line) => line.includes(CURSOR_MARKER));
+				scrollOffset =
+					caret >= 0
+						? clampOffset(layout, bodyBudget, caret - bodyBudget + 1)
+						: maxOffset(layout, bodyBudget);
+			}
+
+			scrollOffset = layout.total > bodyBudget ? clampOffset(layout, bodyBudget, scrollOffset) : 0;
+
+			// A resize can leave the focused row outside the window; pull focus to the
+			// row now visible rather than rendering a frame with no cursor.
+			if (layout.rowStarts.length > 0 && bodyBudget > 0) {
+				const focusStart = layout.rowStarts[cursorIdx] ?? 0;
+				if (focusStart < scrollOffset || focusStart >= scrollOffset + bodyBudget) {
+					const row = rowAtLine(layout, scrollOffset);
+					if (row !== undefined && row !== cursorIdx) {
+						cursorIdx = row;
+						layout = buildBody();
+					}
+				}
+			}
+
+			const view = windowBody(layout, bodyBudget, scrollOffset);
+			footer = view.clipped ? footerFull : footerPlain;
+
+			const lines: string[] = [theme.fg("accent", "─".repeat(maxW))];
+			const hasTitle = kept.has("title") && chrome.title.length > 0;
+			const hasDescription = kept.has("description") && chrome.description.length > 0;
+			if (hasTitle) lines.push(...chrome.title);
+			if (hasDescription) lines.push(...chrome.description);
+			if (hasTitle || hasDescription) lines.push("");
+			if (kept.has("tabs") && chrome.tabs.length > 0) {
+				lines.push(...chrome.tabs);
+				lines.push("");
+			}
+			if (kept.has("prompt") && chrome.prompt.length > 0) {
+				lines.push(...chrome.prompt);
+				lines.push("");
+			}
+			if (bodyBudget > 0) {
+				lines.push(...view.lines);
+				if (showFooter || showRule) {
+					lines.push(view.clipped ? theme.fg("dim", ` (${view.start + 1}-${view.end} of ${layout.total})`) : "");
+				}
+			}
+			if (showFooter) lines.push(...footer);
+			if (showRule) lines.push(theme.fg("accent", "─".repeat(maxW)));
+
+			// Safety net for pathological heights: never hand the host more rows than
+			// the terminal has. All content paths above already respect the budget.
+			if (lines.length > budget) lines.length = budget;
+
+			cached = { width, rows, lines };
+			return lines;
 		}
 
 		loadTextEditor();
@@ -597,7 +908,7 @@ export async function runTuiForm(
 		return {
 			render,
 			invalidate: () => {
-				cachedLines = undefined;
+				cached = undefined;
 			},
 			handleInput,
 		};

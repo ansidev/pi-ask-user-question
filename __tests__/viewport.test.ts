@@ -1,0 +1,280 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import type { Question } from "../schema.js";
+import { DOWN, END, HOME, PAGE_DOWN, PAGE_UP, RIGHT, mountForm } from "./support.js";
+
+const ROWS = 24;
+const BUDGET = ROWS - 1;
+
+function options(n: number): { value: string; label: string }[] {
+	return Array.from({ length: n }, (_, i) => ({
+		value: `o${i + 1}`,
+		label: `Option ${String(i + 1).padStart(2, "0")}`,
+	}));
+}
+
+const CHECKLIST: Question[] = [
+	{ id: "pick", type: "checkbox", prompt: "Which checks should run?", label: "Checks", options: options(20) },
+];
+
+const LONG_DESC =
+	"Best for complex relational queries, mature geospatial support, and predictable operational characteristics under sustained write load.";
+
+describe("frame height", () => {
+	test("a 20-option checklist fits a 24-row terminal", async () => {
+		const f = await mountForm(CHECKLIST, { rows: ROWS });
+		for (const width of [20, 30, 40, 52, 60, 80, 100, 120, 200]) {
+			const lines = f.render(width);
+			assert.ok(lines.length > 0, `empty frame at width ${width}`);
+			assert.ok(lines.length <= BUDGET, `${lines.length} lines > ${BUDGET} at width ${width}`);
+		}
+	});
+
+	test("a height change re-fits the frame on the next render", async () => {
+		const f = await mountForm(CHECKLIST, { rows: 40 });
+		const tall = f.render(60);
+		assert.ok(tall.length > BUDGET, "sanity: the 20-option list overflows 24 rows");
+
+		f.setRows(ROWS);
+		const short = f.render(60);
+		assert.ok(short.length <= BUDGET, `resize left ${short.length} lines > ${BUDGET}`);
+		assert.notDeepEqual(short, tall, "the frame must be rebuilt for the new height");
+
+		f.setRows(40);
+		assert.ok(f.render(60).length > BUDGET, "growing again brings the full frame back");
+	});
+
+	test("shrinking the terminal keeps the focused row in frame", async () => {
+		const f = await mountForm(CHECKLIST, { rows: ROWS });
+		f.press(END);
+		assert.ok(f.screen(60).includes("Other"), "End moves focus to the last row");
+		f.setRows(10);
+		const lines = f.render(60);
+		assert.ok(lines.length <= 9, `frame was ${lines.length} lines`);
+		assert.ok(lines.some((line) => line.includes("❯")), "the focused row must stay visible after a shrink");
+	});
+
+	test("an unreported height falls back instead of rendering unbounded", async () => {
+		const f = await mountForm(CHECKLIST, { rows: 0 });
+		const lines = f.render(60);
+		assert.ok(lines.length > 0 && lines.length <= 23, `fallback frame was ${lines.length} lines`);
+	});
+
+	test("heights too short for chrome still render a bounded, non-empty frame", async () => {
+		const questions: Question[] = [
+			{ id: "a", type: "radio", prompt: "Pick", label: "Pick", options: [{ value: "x", label: "X" }] },
+		];
+		for (const rows of [1, 2, 3, 4]) {
+			const f = await mountForm(questions, { rows, title: "Project Setup", description: "Let me configure the project" });
+			const lines = f.render(40);
+			assert.ok(lines.length >= 1, `rows=${rows} rendered nothing`);
+			assert.ok(lines.length <= Math.max(1, rows - 1), `rows=${rows} rendered ${lines.length} lines`);
+			for (const line of lines) {
+				assert.ok(!line.includes("…"), `rows=${rows} emitted an ellipsis`);
+				assert.ok(visibleWidth(line) <= 40, `rows=${rows} exceeded the panel width`);
+			}
+		}
+	});
+});
+
+describe("focus and hints", () => {
+	test("the focused row and the footer hints stay in frame on every row", async () => {
+		const f = await mountForm(CHECKLIST, { rows: ROWS });
+		const rows = 21; // 20 options + Other
+		for (let i = 0; i < rows; i++) {
+			const screen = f.screen(60);
+			const focused = i < 20 ? `Option ${String(i + 1).padStart(2, "0")}` : "Other";
+			assert.ok(screen.includes(focused), `row ${i} (${focused}) not visible`);
+			assert.ok(screen.includes("PgUp/PgDn"), `footer hints missing on row ${i}`);
+			f.press(DOWN);
+		}
+	});
+
+	test("the indicator reports the visible range, and only while clipped", async () => {
+		const f = await mountForm(CHECKLIST, { rows: ROWS });
+		const clipped = f.screen(60);
+		const first = /\((\d+)-(\d+) of (\d+)\)/.exec(clipped);
+		assert.ok(first, "clipped body must show (n-m of N)");
+		assert.equal(Number(first[1]), 1, "the window starts at the first body line");
+		assert.ok(Number(first[2]) >= Number(first[1]), "range must be ordered");
+
+		f.press(PAGE_DOWN);
+		const scrolled = f.screen(60);
+		const second = /\((\d+)-(\d+) of (\d+)\)/.exec(scrolled);
+		assert.ok(second, "indicator stays while clipped");
+		assert.ok(Number(second[1]) > Number(first[1]), "the range must follow the window");
+		assert.equal(second[3], first[3], "the total line count does not change");
+
+		const tall = await mountForm(CHECKLIST, { rows: 200 });
+		assert.ok(!/of \d+\)/.test(tall.screen(60)), "no indicator when the body fits");
+	});
+
+	test("a focused row taller than the window is reachable line by line", async () => {
+		const questions: Question[] = [
+			{
+				id: "a",
+				type: "radio",
+				prompt: "Pick",
+				label: "Pick",
+				options: [{ value: "x", label: "PostgreSQL with TimescaleDB", description: LONG_DESC }],
+			},
+		];
+		const f = await mountForm(questions, { rows: ROWS });
+		let total = 0;
+		let reached = 0;
+		for (let i = 0; i < 20; i++) {
+			const screen = f.screen(20);
+			const lines = screen.split("\n");
+			assert.ok(lines.length <= BUDGET, "tall row broke the height bound");
+			const range = /\((\d+)-(\d+) of (\d+)\)/.exec(screen);
+			assert.ok(range, "a clipped tall row must show its range");
+			const [start, end, size] = [Number(range[1]), Number(range[2]), Number(range[3])];
+			assert.ok(start <= reached + 1, "paging must not skip body lines");
+			reached = Math.max(reached, end);
+			total = size;
+			if (reached >= total) break;
+			f.press(PAGE_DOWN);
+		}
+		assert.equal(reached, total, "every body line must be reachable by paging");
+	});
+});
+
+describe("pinned chrome", () => {
+	const form = () =>
+		mountForm(CHECKLIST, {
+			rows: 24,
+			title: "Project Setup",
+			description: "Let me configure the project before we start",
+		});
+
+	test("drops whole regions in order: description, then title", async () => {
+		const wide = await form();
+		const full = wide.screen(60);
+		assert.ok(full.includes("Project Setup"), "title missing while it fits");
+		assert.ok(full.includes("Let me configure"), "description missing while it fits");
+
+		wide.setRows(12);
+		const tighter = wide.screen(60);
+		assert.ok(!tighter.includes("Let me configure"), "description should be dropped first");
+		assert.ok(tighter.includes("Project Setup"), "title should survive the first drop");
+
+		wide.setRows(8);
+		const tightest = wide.screen(60);
+		assert.ok(!tightest.includes("Project Setup"), "title should be dropped next");
+		assert.ok(!tighter.includes("Project Setu\n"), "a dropped region must not be partially rendered");
+	});
+
+	test("never renders a partial region or a placeholder", async () => {
+		const f = await form();
+		for (const rows of [24, 16, 12, 8, 6, 4]) {
+			f.setRows(rows);
+			const screen = f.screen(40);
+			assert.ok(!screen.includes("…"), `rows=${rows} emitted an ellipsis`);
+			if (!screen.includes("Let me configure")) {
+				assert.ok(!screen.includes("Let me configur\n"), `rows=${rows} rendered a partial description`);
+			}
+		}
+	});
+});
+
+describe("review tab", () => {
+	const many: Question[] = Array.from({ length: 30 }, (_, i) => ({
+		id: `q${i}`,
+		type: "radio",
+		prompt: `Question ${i + 1}`,
+		label: `Q${i + 1}`,
+		options: [{ value: "a", label: `Answer ${i + 1}` }],
+	}));
+
+	test("scrolls within the frame without losing answers", async () => {
+		const f = await mountForm(many, { rows: ROWS });
+		for (let i = 0; i < many.length; i++) f.press(RIGHT);
+		const screen = f.screen(60);
+		assert.ok(screen.includes("Review"), "should be on the review tab");
+		assert.ok(/\(\d+-\d+ of \d+\)/.test(screen), "review body should show the range");
+
+		f.press(END);
+		const end = f.screen(60);
+		assert.ok(end.includes("Q30:"), "End must reach the last answer");
+		f.press(HOME);
+		assert.ok(f.screen(60).includes("Q1:"), "Home must return to the first answer");
+	});
+
+	test("a review that fits does not scroll or show the indicator", async () => {
+		const f = await mountForm(many.slice(0, 2), { rows: 40 });
+		f.press(RIGHT, RIGHT);
+		const screen = f.screen(60);
+		assert.ok(screen.includes("Q2:"), "the fitting review shows every answer");
+		assert.ok(!/\(\d+-\d+ of \d+\)/.test(screen), "no indicator when the review fits");
+	});
+});
+
+describe("navigation keys", () => {
+	test("page keys scroll and keep the focused row visible", async () => {
+		const f = await mountForm(CHECKLIST, { rows: ROWS });
+		const before = f.screen(60);
+		f.press(PAGE_DOWN);
+		const after = f.screen(60);
+		assert.notEqual(after, before, "page-down must move the window");
+
+		const afterRange = /\((\d+)-(\d+) of (\d+)\)/.exec(after)?.[0];
+		f.press(PAGE_UP);
+		const back = f.screen(60);
+		assert.equal(/\((\d+)-(\d+) of (\d+)\)/.exec(back)?.[0], /\((\d+)-(\d+) of (\d+)\)/.exec(before)?.[0], "page-up must return to the original range");
+		assert.ok(afterRange, "page-down must have shown a range");
+	});
+
+	test("Home and End jump to the first and last row", async () => {
+		const f = await mountForm(CHECKLIST, { rows: ROWS });
+		f.press(END);
+		assert.ok(f.screen(60).includes("Other"), "End must reveal the last row");
+		f.press(HOME);
+		assert.ok(f.screen(60).includes("Option 01"), "Home must return to the first row");
+	});
+
+	test("up and down wrap at the ends, even when the list fits", async () => {
+		const f = await mountForm(CHECKLIST, { rows: 200 });
+		f.press(HOME);
+		f.press("\x1b[A"); // up at the first row
+		assert.ok(f.screen(100).includes(`❯ ${"☐"} Other`), "up from the first row must wrap to the last row");
+		f.press(DOWN);
+		assert.ok(f.screen(100).includes(`❯ ${"☐"} Option 01`), "down from the last row must wrap to the first");
+	});
+});
+
+describe("parity with the pre-window renderer", () => {
+	test("a body that fits renders the same frame as before the change", async () => {
+		const questions: Question[] = [
+			{
+				id: "pick",
+				type: "radio",
+				prompt: "Pick one",
+				label: "Pick",
+				options: [
+					{ value: "x", label: "X" },
+					{ value: "y", label: "Y" },
+				],
+			},
+			{ id: "notes", type: "text", prompt: "Notes", label: "Notes", required: false },
+		];
+		const f = await mountForm(questions, { rows: 40, title: "T" });
+		const rule = "─".repeat(70);
+		assert.deepEqual(f.render(70), [
+			rule,
+			" T",
+			"",
+			"  ❯ Pick │ Notes │ Submit ",
+			"",
+			" Pick one [single-select]",
+			" *required",
+			"",
+			" ❯ ○ X",
+			"   ○ Y",
+			"   ○ Other",
+			"",
+			" ↑↓ navigate • Tab/←→ navigate • Enter select • Esc cancel",
+			rule,
+		]);
+	});
+});

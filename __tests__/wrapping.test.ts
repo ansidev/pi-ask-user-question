@@ -1,13 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { runTuiForm } from "../form.js";
-import { normalize, type Question } from "../schema.js";
-
-const theme = { fg: (_c: string, x: string) => x, bold: (x: string) => x } as never;
-const tui = { requestRender: () => {}, terminal: { rows: 40, columns: 120 } } as never;
-const RIGHT = "\x1b[C";
-const kb = { matches: (d: string, a: string) => a === "tui.editor.cursorRight" && d === RIGHT } as never;
+import type { Question } from "../schema.js";
+import { RIGHT, mountForm } from "./support.js";
 
 const LONG_PROMPT =
 	"Which database engine should we standardize on for the multi-tenant analytics workload that also needs geospatial indexing and time-series rollups?";
@@ -36,33 +31,25 @@ const QUESTIONS: Question[] = [
 ];
 
 const WIDTHS = [20, 30, 40, 52, 60, 80, 100, 120, 200];
+const ROWS = 24;
+const BUDGET = ROWS - 1;
 
-async function mount(tabsToAdvance = 0) {
-	let panel: { render(w: number): string[]; invalidate(): void; handleInput(d: string): void } | undefined;
-	const ctx = {
-		hasUI: true,
-		ui: {
-			custom: async (factory: (t: never, th: never, k: never, done: (r: never) => void) => never) => {
-				panel = factory(tui, theme, kb, () => {});
-				return undefined;
-			},
-		},
-	} as never;
-	await runTuiForm(ctx, "A form title long enough that it exceeds narrow panels", undefined, normalize(QUESTIONS), undefined);
-	const p = panel!;
-	for (let i = 0; i < tabsToAdvance; i++) p.handleInput(RIGHT);
-	return (w: number) => {
-		p.invalidate();
-		return p.render(w);
-	};
+async function mount(tabsToAdvance = 0, options: { rows?: number; title?: string } = {}) {
+	const f = await mountForm(QUESTIONS, {
+		rows: options.rows ?? 40,
+		title: options.title ?? "A form title long enough that it exceeds narrow panels",
+	});
+	for (let i = 0; i < tabsToAdvance; i++) f.press(RIGHT);
+	return f;
 }
 
 describe("wrapping", () => {
 	test("never emits an ellipsis and never overflows, on every tab and width", async () => {
 		for (let tab = 0; tab < QUESTIONS.length + 1; tab++) {
-			const render = await mount(tab);
+			const f = await mount(tab, { rows: ROWS });
 			for (const w of WIDTHS) {
-				for (const line of render(w)) {
+				const lines = f.render(w);
+				for (const line of lines) {
 					assert.ok(!line.includes("..."), `ellipsis at width ${w}, tab ${tab}: ${JSON.stringify(line)}`);
 					assert.ok(!line.includes("…"), `unicode ellipsis at width ${w}, tab ${tab}: ${JSON.stringify(line)}`);
 					assert.ok(
@@ -74,10 +61,10 @@ describe("wrapping", () => {
 		}
 	});
 
-	test("keeps every word of long prompts and options readable", async () => {
-		const render = await mount();
+	test("keeps every word of long prompts and options readable when the body fits", async () => {
+		const f = await mount(0, { rows: 200 });
 		for (const w of WIDTHS) {
-			const blob = render(w).join(" ").replace(/\s+/g, " ");
+			const blob = f.render(w).join(" ").replace(/\s+/g, " ");
 			for (const word of [...LONG_OPTION.split(" "), ...LONG_PROMPT.split(" ")]) {
 				assert.ok(blob.includes(word), `lost word "${word}" at width ${w}`);
 			}
@@ -85,8 +72,22 @@ describe("wrapping", () => {
 	});
 
 	test("breaks unbreakable words across lines instead of clipping", async () => {
-		const render = await mount();
-		const joined = render(52).join("").replace(/\s+/g, "");
+		const f = await mount(0, { rows: 200 });
+		const joined = f.render(52).join("").replace(/\s+/g, "");
 		assert.ok(joined.includes(UNBREAKABLE), "unbreakable word was not preserved across wrapped lines");
+	});
+
+	test("stays within the terminal height on every tab and width", async () => {
+		for (let tab = 0; tab < QUESTIONS.length + 1; tab++) {
+			const f = await mount(tab, { rows: ROWS });
+			for (const w of WIDTHS) {
+				const lines = f.render(w);
+				assert.ok(lines.length > 0, `empty frame at width ${w}, tab ${tab}`);
+				assert.ok(
+					lines.length <= BUDGET,
+					`frame ${lines.length} lines > ${BUDGET} at width ${w}, tab ${tab}`,
+				);
+			}
+		}
 	});
 });

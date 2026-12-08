@@ -4,6 +4,12 @@
 
 ### Patch Changes
 
+- Bound the question panel to the terminal height (`rows - 1`) and page long option
+  lists in rendered-line space, so a tall form no longer loses its title, prompt
+  and first options off the top. `PgUp`/`PgDn` scroll by a window, `Home`/`End`
+  jump between rows, `↑`/`↓` wrap, and a dim `(n-m of N)` indicator shows how much
+  of the body is visible. Text stays fully wrapped — nothing is truncated.
+- `npm run preview -- --rows 24 --scenario options` renders a clipped list outside pi.
 - Report program status `blocked` (kind `question`) while the full-screen form waits for an answer, so status-aware terminals stop showing pi as busy. The message falls back from the form title to the first question's prompt and label.
 - Announce the same wait as `herdr:blocked` on pi's extension event bus, so herdr 0.9.5 — which predates program status — reports pi as blocked too.
 - Add program-status and blocked-announcement regression tests that assert both reports, their message precedence, and that both clear.

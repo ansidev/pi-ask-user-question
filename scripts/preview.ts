@@ -4,6 +4,8 @@
  * Usage:
  *   npm run preview                     # walk a sample 3-question form at width 74
  *   npm run preview -- --width 52       # narrow panel, to check wrapping
+ *   npm run preview -- --rows 24        # budget the frame against a 24-row terminal
+ *   npm run preview -- --scenario options --width 60 --keys "pagedown,home,end"
  *   npm run preview -- --scenario checkbox --width 40 --keys " ,down, "
  *
  * Keystrokes are js-y raw escape sequences separated by commas. `--keys` steps
@@ -17,7 +19,7 @@ import { normalize, type Question } from "../schema.js";
 // Same stubs the test suite uses: a theme that passes text through untouched, a
 // fixed terminal size, and pi's default select/editor bindings.
 const theme = { fg: (_c: string, x: string) => x, bold: (x: string) => x } as never;
-const tui = { requestRender: () => {}, terminal: { rows: 40, columns: 120 } } as never;
+const tui = { requestRender: () => {}, terminal: { rows: 24, columns: 120 } };
 
 const KEYBINDINGS: Record<string, string[]> = {
 	"tui.select.up": ["\x1b[A"],
@@ -28,6 +30,10 @@ const KEYBINDINGS: Record<string, string[]> = {
 	"tui.input.tab": ["\t"],
 	"tui.editor.cursorLeft": ["\x1b[D"],
 	"tui.editor.cursorRight": ["\x1b[C"],
+	"tui.select.pageUp": ["\x1b[5~"],
+	"tui.select.pageDown": ["\x1b[6~"],
+	"tui.editor.cursorLineStart": ["\x1b[H"],
+	"tui.editor.cursorLineEnd": ["\x1b[F"],
 };
 const kb = { matches: (d: string, a: string) => (KEYBINDINGS[a] ?? []).includes(d) } as never;
 
@@ -69,6 +75,19 @@ const SCENARIOS: Record<string, Question[]> = {
 			placeholder: "Type any extra context here...",
 		},
 	],
+	// A list that cannot fit a 24-row terminal: shows the window and the indicator.
+	options: [
+		{
+			id: "checks",
+			type: "checkbox",
+			prompt: "Which checks should run before every merge?",
+			label: "Checks",
+			options: Array.from({ length: 20 }, (_, i) => ({
+				value: `check-${i + 1}`,
+				label: `Check ${String(i + 1).padStart(2, "0")}`,
+			})),
+		},
+	],
 	// The full sample from the README: multi-question, so the Submit tab exists.
 	multi: [
 		{
@@ -103,7 +122,10 @@ function arg(name: string, fallback?: string): string | undefined {
 async function main() {
   const scenario = arg("scenario", "multi")!;
   const width = Number(arg("width", "74"));
+  const rows = Number(arg("rows", "24"));
   const rawKeys = arg("keys", "");
+
+  tui.terminal.rows = rows;
 
   const questions = SCENARIOS[scenario];
   if (!questions) {
@@ -116,7 +138,7 @@ async function main() {
   	hasUI: true,
   	ui: {
   		custom: async (factory: (t: never, th: never, k: never, done: (r: never) => void) => never) => {
-  			panel = factory(tui, theme, kb, () => {});
+  			panel = factory(tui as never, theme, kb, () => {});
   			return undefined;
   		},
   	},
@@ -146,12 +168,16 @@ async function main() {
   	left: "\x1b[D",
   	right: "\x1b[C",
   	space: " ",
+  	pageup: "\x1b[5~",
+  	pagedown: "\x1b[6~",
+  	home: "\x1b[H",
+  	end: "\x1b[F",
   };
 
   const keysStr = rawKeys ?? "";
   const keys = keysStr === "" ? [] : keysStr.split(",").map((k) => NAMED[k.trim()] ?? k);
 
-  frame(`scenario=${scenario} width=${width} — initial`);
+  frame(`scenario=${scenario} width=${width} rows=${rows} — initial`);
   for (const key of keys) {
   	panel!.handleInput(key);
   	const shown = Object.entries(NAMED).find(([, v]) => v === key)?.[0] ?? JSON.stringify(key);

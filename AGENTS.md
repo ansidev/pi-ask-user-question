@@ -44,9 +44,10 @@ that is `NodeNext` resolution, not a typo.
 | `state.ts`   | `AnswerStore` — all mutable form state; `formatAnswer()`          |
 | `form.ts`    | Interactive TUI panel; `runTuiForm()`, `blockedMessage()`          |
 | `dialog.ts`  | Fallback `select`/`input` dialog flow for non-TUI hosts           |
-| `__tests__/` | Keystroke, wrapping, and program-status regression tests          |
+| `__tests__/` | Keystroke, viewport, wrapping, and program-status tests           |
+| `__tests__/support.ts` | Shared stubs; mount the panel at any terminal height     |
 | `scripts/`   | `preview.ts`, the standalone renderer                             |
-| `.kiro/`     | Spec-driven artifacts for the `blocked-status` feature            |
+| `.kiro/`     | Spec-driven artifacts (`blocked-status`, `form-viewport`)         |
 
 **The layering is load-bearing.** `schema.ts` and `state.ts` must stay free of TUI
 imports so they unit-test in isolation. Only `form.ts` and `dialog.ts` may import
@@ -63,6 +64,17 @@ not a refactor.
   continuation lines that inherit the leading indent. Wrapping goes through
   pi-tui's `wrapTextWithAnsi` so ANSI colors survive line breaks and CJK glyphs
   measure correctly; a single over-long word is broken, not clipped.
+- **The frame never exceeds the terminal.** `render` budgets `terminal.rows - 1`
+  lines. Chrome (description → title → tab bar → prompt) is dropped in that order,
+  whole regions at a time; the body is windowed in rendered-line space, so a row
+  taller than the window stays scrollable instead of vanishing. The line cache is
+  keyed on `(width, rows)` because the host's resize path calls `requestRender()`
+  without `invalidate()`.
+- **Paging never truncates.** `PgUp`/`PgDn` move the window by one body height,
+  `Home`/`End` jump between rows, and `↑`/`↓` wrap at the ends. Page keys resolve
+  through `tui.select.pageUp`/`pageDown`, Home/End through
+  `tui.editor.cursorLineStart`/`cursorLineEnd`. A dim `(n-m of N)` indicator
+  appears only while the body is clipped.
 - **`Space` is the only toggle on checkbox questions.** `Enter` always means
   "done here" and advances — it never toggles the focused option. On `Other` and
   `✎` rows, `Enter` opens the editor instead of advancing.
@@ -103,13 +115,20 @@ sequences through a stubbed `ctx.ui.custom`, a pass-through theme, and fixed
 terminal dimensions. There is no snapshot harness and no DOM — assertions read the
 rendered frame text.
 
-- `keys.test.ts` — navigation, selection, `Enter` vs `Space`, editors, cancel.
-- `wrapping.test.ts` — no truncation, hanging indent, CJK width, long words.
+- `support.ts` — shared theme/tui/keybinding stubs and `mountForm()`, which takes
+  `rows` and exposes `setRows()` so a test can simulate a resize.
+- `keys.test.ts` — navigation, selection, `Enter` vs `Space`, editors, cancel,
+  paging/jump bindings and remaps.
+- `viewport.test.ts` — height bound, chrome drop order, indicator ranges, focused
+  row visibility, tall-row reachability, and the review body.
+- `wrapping.test.ts` — no truncation, hanging indent, CJK width, long words, and
+  the same width matrix bounded at `rows = 24`.
 - `blocked-status.test.ts` / `blocked-announce.test.ts` — both reports, message
-  precedence, and that both clear.
+  precedence, and that both clear. They keep their own harness.
 
 When you fix a panel bug, add a keystroke test that reproduces it. When you change
-a layout constant, `wrapping.test.ts` is where it will show up.
+a layout constant, `wrapping.test.ts` and `viewport.test.ts` are where it will show
+up. `npm run preview -- --rows 24 --scenario options` renders the clipped list.
 
 ## Conventions
 
