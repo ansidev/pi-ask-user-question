@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { Question } from "../schema.js";
-import { DOWN, END, HOME, PAGE_DOWN, PAGE_UP, RIGHT, mountForm } from "./support.js";
+import { CTRL_END, CTRL_HOME, DOWN, END, HOME, PAGE_DOWN, PAGE_UP, RIGHT, mountForm } from "./support.js";
 
 const ROWS = 24;
 const BUDGET = ROWS - 1;
@@ -240,6 +240,22 @@ describe("review tab", () => {
 });
 
 describe("navigation keys", () => {
+	test("the panel claims viewport input so fullscreen page keys reach it", async () => {
+		const f = await mountForm(CHECKLIST, { rows: ROWS });
+		// In fullscreen mode the alt-screen shadow-binds pageUp/pageDown to
+		// transcript scrolling and consumes them before focus dispatch, unless the
+		// focused component declares that it owns viewport input.
+		assert.equal(f.panel.capturesViewportInput, true, "the panel must claim viewport input");
+	});
+
+	test("ctrl+home and ctrl+end jump like Home and End", async () => {
+		const f = await mountForm(CHECKLIST, { rows: ROWS });
+		f.press(CTRL_END);
+		assert.ok(f.screen(60).includes("❯ ☐ Other"), "ctrl+end jumps to the last row");
+		f.press(CTRL_HOME);
+		assert.ok(f.screen(60).includes("❯ ☐ Option 01"), "ctrl+home jumps to the first row");
+	});
+
 	test("page keys scroll and keep the focused row visible", async () => {
 		const f = await mountForm(CHECKLIST, { rows: ROWS });
 		const before = f.screen(60);

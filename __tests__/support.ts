@@ -22,6 +22,8 @@ export const PAGE_UP = "\x1b[5~";
 export const PAGE_DOWN = "\x1b[6~";
 export const HOME = "\x1b[H";
 export const END = "\x1b[F";
+export const CTRL_HOME = "\x1b[1;5H";
+export const CTRL_END = "\x1b[1;5F";
 
 /** pi's default bindings, trimmed to the actions the panel reads. */
 export const DEFAULT_KEYS: Record<string, string[]> = {
@@ -37,6 +39,10 @@ export const DEFAULT_KEYS: Record<string, string[]> = {
 	"tui.editor.cursorRight": [RIGHT],
 	"tui.editor.cursorLineStart": [HOME, "\x01"],
 	"tui.editor.cursorLineEnd": [END, "\x05"],
+	// alt-screen viewport bindings: the panel claims viewport input in fullscreen
+	// mode, so these must still arrive and be honoured.
+	"tui.altScreen.top": [CTRL_HOME],
+	"tui.altScreen.bottom": [CTRL_END],
 };
 
 export interface TuiStub {
@@ -62,6 +68,8 @@ export interface MountedForm {
 	/** Resize the terminal the panel reads on its next render. */
 	setRows(rows: number): void;
 	rows(): number;
+	/** The component handed to `ui.custom`, for capability assertions. */
+	readonly panel: { capturesViewportInput?: boolean };
 	readonly result: FormResult | undefined;
 }
 
@@ -83,7 +91,14 @@ export async function mountForm(questions: Question[], options: MountOptions = {
 	const theme = makeTheme();
 	const kb = makeKeybindings(options.keys);
 
-	let panel: { render(width: number): string[]; invalidate(): void; handleInput(data: string): void } | undefined;
+	let panel:
+		| {
+				render(width: number): string[];
+				invalidate(): void;
+				handleInput(data: string): void;
+				capturesViewportInput?: boolean;
+		  }
+		| undefined;
 	let result: FormResult | undefined;
 
 	const ctx = {
@@ -117,6 +132,7 @@ export async function mountForm(questions: Question[], options: MountOptions = {
 			tui.terminal.rows = rows;
 		},
 		rows: () => tui.terminal.rows,
+		panel: p,
 		get result() {
 			return result;
 		},

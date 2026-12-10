@@ -368,8 +368,10 @@ export async function runTuiForm(
 		const isNextTab = (d: string) => kb.matches(d, "tui.editor.cursorRight");
 		const isPageUp = (d: string) => kb.matches(d, "tui.select.pageUp");
 		const isPageDown = (d: string) => kb.matches(d, "tui.select.pageDown");
-		const isHome = (d: string) => kb.matches(d, "tui.editor.cursorLineStart");
-		const isEnd = (d: string) => kb.matches(d, "tui.editor.cursorLineEnd");
+		// ctrl+home / ctrl+end are `tui.altScreen.top` / `bottom`: deferring viewport
+		// input hands them to the panel, so they jump like Home/End.
+		const isHome = (d: string) => kb.matches(d, "tui.editor.cursorLineStart") || kb.matches(d, "tui.altScreen.top");
+		const isEnd = (d: string) => kb.matches(d, "tui.editor.cursorLineEnd") || kb.matches(d, "tui.altScreen.bottom");
 
 		function handleInput(data: string) {
 			// ── Editing "Other..." or a comment ──────────────────────────────
@@ -928,6 +930,12 @@ export async function runTuiForm(
 				cached = undefined;
 			},
 			handleInput,
+			// In fullscreen mode pi's alt-screen shadow-binds pageUp/pageDown to
+			// "scroll the transcript" and consumes them before any component sees
+			// them. Claiming viewport input makes it defer those keys to the panel,
+			// which needs them to page its own body. Mouse wheel is dispatched
+			// before that check, so transcript wheel scrolling still works.
+			capturesViewportInput: true,
 		};
 	},
 		{

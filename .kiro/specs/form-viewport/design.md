@@ -409,6 +409,10 @@ declare function indicatorText(layout: BodyLayout, view: BodyWindow): string | n
   `tui.select.pageDown`, `tui.editor.cursorLineStart` (Home),
   `tui.editor.cursorLineEnd` (End), plus the existing `tui.select.up/down/confirm/
   cancel`, `tui.input.tab`, `tui.editor.cursorLeft/Right`.
+- The mounted component declares `capturesViewportInput`, because in fullscreen
+  mode the alt-screen's input listener shadow-binds `tui.altScreen.pageUp/pageDown`
+  (same default keys) and consumes them before focus dispatch. Deferral only affects
+  keyboard viewport input; mouse wheel is dispatched earlier in the same handler.
 - Page keys are detected with `matches()` and scroll the window by content.
   `getSelectPageIndex` is deliberately not used: it steps by a row count, which
   cannot express a page of rendered lines and would strand a row taller than the

@@ -76,6 +76,11 @@ not a refactor.
   `tui.editor.cursorLineStart`/`cursorLineEnd`. A dim `(n-m of N)` indicator
   appears only while the body is clipped, and `N` counts items — option rows,
   review answers — never wrapped lines.
+- **The panel claims viewport input.** In fullscreen mode pi's alt-screen
+  shadow-binds `PgUp`/`PgDn` to transcript scrolling and consumes them before focus
+  dispatch, unless the focused component sets `capturesViewportInput`. Removing that
+  flag silently turns paging into transcript scroll. Mouse wheel is dispatched before
+  the deferral check, so it still scrolls the transcript.
 - **`Space` is the only toggle on checkbox questions.** `Enter` always means
   "done here" and advances — it never toggles the focused option. On `Other` and
   `✎` rows, `Enter` opens the editor instead of advancing.
