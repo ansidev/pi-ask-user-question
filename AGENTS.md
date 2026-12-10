@@ -74,7 +74,8 @@ not a refactor.
   `Home`/`End` jump between rows, and `↑`/`↓` wrap at the ends. Page keys resolve
   through `tui.select.pageUp`/`pageDown`, Home/End through
   `tui.editor.cursorLineStart`/`cursorLineEnd`. A dim `(n-m of N)` indicator
-  appears only while the body is clipped.
+  appears only while the body is clipped, and `N` counts items — option rows,
+  review answers — never wrapped lines.
 - **`Space` is the only toggle on checkbox questions.** `Enter` always means
   "done here" and advances — it never toggles the focused option. On `Other` and
   `✎` rows, `Enter` opens the editor instead of advancing.

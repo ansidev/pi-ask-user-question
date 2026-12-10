@@ -331,8 +331,13 @@ declare function layoutReview(/* panel state */): BodyLayout;
 - Pure functions; no state.
 - `clipped = total > budget`; when not clipped the returned window is the whole
   body and the indicator is empty.
-- Indicator text: `(n-m of N)` where `n = start + 1`, `m = end`, `N = total`, dim
-  styled, rendered in the spacer row above the footer hint only while clipped.
+- Indicator text: `(n-m of N)`, dim styled, rendered in the spacer row above the
+  footer hint only while clipped. `N` counts body *items*, not lines: option rows
+  for a list, answers for the review body (so a 20-option list wrapped onto 61
+  lines still reads `of 21`). Lines are the unit only for bodies with no rows
+  (`rowStarts.length === 0`), such as the text editor.
+- `n`/`m` come from `rowAtLine(start)` / `rowAtLine(end - 1)`, so a window that
+  starts or ends mid-item still reports the item it belongs to.
 - Text questions: locates the caret line by finding `CURSOR_MARKER` in the editor's
   rendered lines (`Editor.render` emits it) and prefers a window that contains it.
 
@@ -354,7 +359,7 @@ interface BodyWindow {
 declare function windowBody(layout: BodyLayout, budget: number, offset: number): BodyWindow;
 declare function maxOffset(layout: BodyLayout, budget: number): number;
 declare function clampOffset(layout: BodyLayout, budget: number, offset: number): number;
-declare function indicatorText(window: BodyWindow, total: number): string;
+declare function indicatorText(layout: BodyLayout, view: BodyWindow): string | null;
 ```
 - Preconditions: `budget >= 0`.
 - Postconditions: `0 <= start <= end <= total`; `end - start <= budget`;

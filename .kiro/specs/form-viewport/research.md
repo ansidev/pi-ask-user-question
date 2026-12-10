@@ -199,3 +199,22 @@
 - `AGENTS.md` — never-truncate contract, layering, testing conventions.
 - Issue AUQ-5 — measured rendered-line table and rejected alternatives.
 - `.kiro/specs/form-viewport/brief.md` — discovery decisions.
+
+### Decision: the visible-range indicator counts items, not lines
+
+- **Context**: The window moves in rendered-line space, so the first implementation
+  reported `(start + 1-end of total)` lines. With descriptions, a 20-option list
+  (21 rows) wraps onto 61 lines at width 60, and the frame read `(1-15 of 61)`.
+  Users read `of 61` as 61 options and reported it as a bug.
+- **Alternatives Considered**: keep lines and label the unit (`(lines 1-15 of 61)`);
+  show both units; count items.
+- **Selected Approach**: count items — option rows for lists, answers for the review
+  body, lines only where there are no rows to count. `n`/`m` are the items owning
+  the window's first and last visible line, via `rowAtLine`.
+- **Rationale**: the number the user compares against is the number of things they
+  can select; a row count matches that mental model and stays stable when the
+  terminal gets narrower. Requirement 5.1 was amended for this.
+- **Trade-offs**: an item taller than the window collapses the range to one item
+  (`(3-3 of 21)`), so the tall-row reachability test proves completeness by content
+  rather than by the range counter.
+
