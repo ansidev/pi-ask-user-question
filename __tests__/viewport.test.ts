@@ -96,18 +96,37 @@ describe("focus and hints", () => {
 		const clipped = f.screen(60);
 		const first = /\((\d+)-(\d+) of (\d+)\)/.exec(clipped);
 		assert.ok(first, "clipped body must show (n-m of N)");
-		assert.equal(Number(first[1]), 1, "the window starts at the first body line");
+		assert.equal(Number(first[1]), 1, "the window starts at the first row");
 		assert.ok(Number(first[2]) >= Number(first[1]), "range must be ordered");
+		assert.equal(first[3], "21", "N counts rows (20 options + Other), not wrapped lines");
 
 		f.press(PAGE_DOWN);
 		const scrolled = f.screen(60);
 		const second = /\((\d+)-(\d+) of (\d+)\)/.exec(scrolled);
 		assert.ok(second, "indicator stays while clipped");
 		assert.ok(Number(second[1]) > Number(first[1]), "the range must follow the window");
-		assert.equal(second[3], first[3], "the total line count does not change");
+		assert.equal(second[3], first[3], "the total row count does not change");
 
 		const tall = await mountForm(CHECKLIST, { rows: 200 });
 		assert.ok(!/of \d+\)/.test(tall.screen(60)), "no indicator when the body fits");
+	});
+
+	test("the indicator counts options, not the lines they wrap onto", async () => {
+		const described: Question[] = [
+			{
+				id: "checks",
+				type: "checkbox",
+				prompt: "Which checks should run before every merge?",
+				label: "Checks",
+				options: options(20).map((o) => ({ ...o, description: LONG_DESC })),
+			},
+		];
+		const f = await mountForm(described, { rows: ROWS });
+		const screen = f.screen(60);
+		const range = /\((\d+)-(\d+) of (\d+)\)/.exec(screen);
+		assert.ok(range, "a clipped list of described rows must show its range");
+		assert.equal(range[3], "21", "N must be 20 options + Other, not 60+ wrapped lines");
+		assert.ok(Number(range[2]) < 21, "a 24-row frame cannot show every row");
 	});
 
 	test("a focused row taller than the window is reachable line by line", async () => {
@@ -121,22 +140,30 @@ describe("focus and hints", () => {
 			},
 		];
 		const f = await mountForm(questions, { rows: ROWS });
-		let total = 0;
-		let reached = 0;
-		for (let i = 0; i < 20; i++) {
-			const screen = f.screen(20);
-			const lines = screen.split("\n");
+		// One item spanning many lines collapses the range to (1-1 of 2), so
+		// reachability is proven by content: the row's last words must scroll in.
+		// At width 20 a wrapped line holds ~14 columns, so the probe must be short
+		// enough to survive wrapping intact.
+		const tail = "write load.";
+		const seen = new Set<string>();
+		let reachedTail = false;
+		let pages = 0;
+		for (let i = 0; i < 40; i++) {
+			const lines = f.render(20);
 			assert.ok(lines.length <= BUDGET, "tall row broke the height bound");
-			const range = /\((\d+)-(\d+) of (\d+)\)/.exec(screen);
-			assert.ok(range, "a clipped tall row must show its range");
-			const [start, end, size] = [Number(range[1]), Number(range[2]), Number(range[3])];
-			assert.ok(start <= reached + 1, "paging must not skip body lines");
-			reached = Math.max(reached, end);
-			total = size;
-			if (reached >= total) break;
+			const before = seen.size;
+			for (const line of lines) seen.add(line.trimEnd());
+			if (lines.some((line) => line.includes(tail))) {
+				reachedTail = true;
+				break;
+			}
+			assert.ok(seen.size > before, `page ${i} revealed no new lines`);
 			f.press(PAGE_DOWN);
+			pages++;
 		}
-		assert.equal(reached, total, "every body line must be reachable by paging");
+		assert.ok(reachedTail, `the row tail never scrolled in after ${pages} pages`);
+		assert.ok(pages >= 1, "sanity: the row must span more than one window");
+		assert.ok(/of 2\)/.test(f.screen(20)), "the indicator counts items, not lines");
 	});
 });
 
@@ -192,7 +219,9 @@ describe("review tab", () => {
 		for (let i = 0; i < many.length; i++) f.press(RIGHT);
 		const screen = f.screen(60);
 		assert.ok(screen.includes("Review"), "should be on the review tab");
-		assert.ok(/\(\d+-\d+ of \d+\)/.test(screen), "review body should show the range");
+		const range = /\(\d+-\d+ of (\d+)\)/.exec(screen);
+		assert.ok(range, "review body should show the range");
+		assert.equal(range[1], "30", "the review counts answers, not wrapped lines");
 
 		f.press(END);
 		const end = f.screen(60);

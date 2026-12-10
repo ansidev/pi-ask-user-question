@@ -119,6 +119,18 @@ function flatten(layout: BodyLayout): string[] {
 	return layout.blocks.flatMap((block) => block.lines);
 }
 
+/** The visible range is reported in body *items*: option rows for a list, answers
+ * for the review body. Lines are the unit only where there are no rows to count,
+ * otherwise a 20-option list wrapped onto 61 lines would read "(1-15 of 61)". */
+function indicatorText(layout: BodyLayout, view: BodyWindow): string | null {
+	if (!view.clipped) return null;
+	const items = layout.rowStarts.length;
+	if (items === 0) return `(${view.start + 1}-${view.end} of ${layout.total})`;
+	const first = rowAtLine(layout, view.start) ?? 0;
+	const last = rowAtLine(layout, Math.max(view.start, view.end - 1)) ?? first;
+	return `(${first + 1}-${last + 1} of ${items})`;
+}
+
 function maxOffset(layout: BodyLayout, budget: number): number {
 	return Math.max(0, layout.total - Math.max(0, budget));
 }
@@ -598,11 +610,13 @@ export async function runTuiForm(
 		}
 
 		function reviewLayout(maxW: number): BodyLayout {
-			const lines: string[] = [];
-			lines.push(...wrapIndented(` ${theme.fg("accent", theme.bold("Review & Submit"))}`, maxW));
-			lines.push("");
+			const blocks: BodyBlock[] = [];
+			blocks.push({
+				lines: [...wrapIndented(` ${theme.fg("accent", theme.bold("Review & Submit"))}`, maxW), ""],
+			});
 
-			for (const q of questions) {
+			questions.forEach((q, index) => {
+				const answer: string[] = [];
 				const label = theme.fg("muted", `${q.label}:`);
 				let value: string;
 
@@ -620,20 +634,22 @@ export async function runTuiForm(
 				}
 
 				// Hanging indent keeps long answers aligned under the first line.
-				lines.push(...wrapHanging(maxW, ` ${label} `, value, "   "));
+				answer.push(...wrapHanging(maxW, ` ${label} `, value, "   "));
 				const comment = store.getComment(q.id);
 				if (comment) {
-					lines.push(
+					answer.push(
 						...wrapHanging(maxW, `   ${theme.fg("dim", `${SYM.pencil} `)}`, theme.fg("dim", comment), "     "),
 					);
 				}
-			}
+				blocks.push({ lines: answer, row: index });
+			});
 
-			lines.push("");
-			if (store.allRequiredAnswered()) lines.push(...wrapIndented(` ${theme.fg("success", "Press Enter to submit")}`, maxW));
-			else lines.push(...wrapIndented(` ${theme.fg("warning", `Required: ${store.missingLabels().join(", ")}`)}`, maxW));
+			const tail: string[] = [""];
+			if (store.allRequiredAnswered()) tail.push(...wrapIndented(` ${theme.fg("success", "Press Enter to submit")}`, maxW));
+			else tail.push(...wrapIndented(` ${theme.fg("warning", `Required: ${store.missingLabels().join(", ")}`)}`, maxW));
+			blocks.push({ lines: tail });
 
-			return buildLayout([{ lines }]);
+			return buildLayout(blocks);
 		}
 
 		/** Tab labels are shown in full. Rather than clipping them, tabs are packed
@@ -889,7 +905,8 @@ export async function runTuiForm(
 			if (bodyBudget > 0) {
 				lines.push(...view.lines);
 				if (showFooter || showRule) {
-					lines.push(view.clipped ? theme.fg("dim", ` (${view.start + 1}-${view.end} of ${layout.total})`) : "");
+					const indicator = indicatorText(layout, view);
+					lines.push(indicator ? theme.fg("dim", ` ${indicator}`) : "");
 				}
 			}
 			if (showFooter) lines.push(...footer);

@@ -123,8 +123,9 @@ seeing, so that I can tell whether more content exists above or below.
 #### Acceptance Criteria
 
 1. While the body is clipped, the panel shall display a dim indicator reporting the
-   visible line range and the total number of body lines, formatted as
-   `(n-m of N)`.
+   visible range and the total number of body items, formatted as `(n-m of N)`,
+   where an item is an option row for an option list, an answer for the review
+   body, and a rendered line for any other body.
 2. While the body fits entirely, the panel shall not display the indicator.
 3. When the window moves, the indicator shall report the new visible range.
 
