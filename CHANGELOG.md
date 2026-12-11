@@ -10,8 +10,11 @@
   jump between rows, `↑`/`↓` wrap, and a dim `(n-m of N)` indicator shows how much
   of the body is visible. The indicator counts option rows (and review answers),
   not wrapped lines, so a 20-option list reads `of 21`. Text stays fully wrapped —
-  nothing is truncated. In fullscreen mode the panel now claims viewport input, so
-  `PgUp`/`PgDn` page the form instead of scrolling the transcript underneath it.
+  nothing is truncated. The height budget is planned against the footer that is
+  actually printed, so a form keeps its description or prompt one row longer before
+  a chrome region is dropped. In fullscreen mode the panel now claims viewport
+  input, so `PgUp`/`PgDn` page the form instead of scrolling the transcript
+  underneath it.
 - `npm run preview -- --rows 24 --scenario options` renders a clipped list outside pi.
 - Report program status `blocked` (kind `question`) while the full-screen form waits for an answer, so status-aware terminals stop showing pi as busy. The message falls back from the form title to the first question's prompt and label.
 - Announce the same wait as `herdr:blocked` on pi's extension event bus, so herdr 0.9.5 — which predates program status — reports pi as blocked too.

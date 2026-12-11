@@ -100,6 +100,29 @@ describe("panel paging keys", () => {
 		assert.deepEqual(f.result?.answers[0].value, ["o0"], "only Space toggles, and only the focused row");
 	});
 
+	test("paging clamps at both ends and leaves focus on the row at the window start", async () => {
+		const f = await mountForm(list, { rows: 24 });
+		for (let i = 0; i < 25; i++) f.press(PAGE_DOWN);
+		const atEnd = f.screen(60);
+		assert.ok(f.render(60).length <= 23, "paging must not grow the frame");
+		const endRange = /\((\d+)-(\d+) of (\d+)\)/.exec(atEnd);
+		assert.ok(endRange, "a paged list must show its range");
+		assert.equal(endRange[2], "21", "page-down must clamp at the last row");
+		assert.equal(endRange[1], "7", "the last page starts one window before the end");
+		const focusedAtEnd = /❯ ☐ Option (\d+)/.exec(atEnd);
+		assert.ok(focusedAtEnd, "the focused row must stay in frame after paging");
+		assert.equal(
+			focusedAtEnd[1],
+			endRange[1].padStart(2, "0"),
+			"focus must snap to the row that starts the window",
+		);
+
+		for (let i = 0; i < 25; i++) f.press(PAGE_UP);
+		const atStart = f.screen(60);
+		assert.ok(/\(1-\d+ of 21\)/.test(atStart), "page-up must clamp at the first row");
+		assert.ok(atStart.includes("❯ ☐ Option 01"), "focus must snap back to the first row");
+	});
+
 	test("remapped page and jump bindings still act", async () => {
 		const f = await mountForm(list, {
 			rows: 24,

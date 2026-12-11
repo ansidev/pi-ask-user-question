@@ -58,6 +58,14 @@ interface BodyWindow {
 	clipped: boolean;
 }
 
+/** The share of the frame `budget` the body gets, and the chrome that survived. */
+interface FramePlan {
+	kept: Set<ChromeRegion>;
+	bodyBudget: number;
+	showFooter: boolean;
+	showRule: boolean;
+}
+
 /**
  * A navigation effect that needs the rendered layout (and therefore the width)
  * to resolve. Key handling only records the intent; `render` applies it.
@@ -117,6 +125,71 @@ function buildLayout(blocks: BodyBlock[]): BodyLayout {
 
 function flatten(layout: BodyLayout): string[] {
 	return layout.blocks.flatMap((block) => block.lines);
+}
+
+/** Height of the pinned chrome made of the regions still kept. Exported for the
+ * frame-budget unit tests, which assert the arithmetic without going through a
+ * rendered frame. */
+export function measureChrome(chrome: Record<ChromeRegion, string[]>, kept: Set<ChromeRegion>): number {
+	let height = 1; // top rule
+	const hasTitle = kept.has("title") && chrome.title.length > 0;
+	const hasDescription = kept.has("description") && chrome.description.length > 0;
+	if (hasTitle) height += chrome.title.length;
+	if (hasDescription) height += chrome.description.length;
+	if (hasTitle || hasDescription) height += 1;
+	if (kept.has("tabs") && chrome.tabs.length > 0) height += chrome.tabs.length + 1;
+	if (kept.has("prompt") && chrome.prompt.length > 0) height += chrome.prompt.length + 1;
+	return height;
+}
+
+/**
+ * Divide `budget` between pinned chrome and the body.
+ *
+ * Chrome regions are given up whole, in {@link DROP_ORDER}, until a body line
+ * still fits beside the reserved tail (spacer + footer + bottom rule). Below that
+ * the tail itself degrades: footer hints first, then the bottom rule.
+ *
+ * `footerLines` must be the height of the footer that will actually render. A
+ * clipped list shows a longer hint line, but the body only clips once its budget
+ * is known — so the caller plans with the plain footer and re-plans with the
+ * clipped one only when the body overflows. Charging every frame for hints it
+ * may not print would cost a whole chrome region in the band where only the
+ * footer differs.
+ *
+ * A plan can leave rows unused: regions are dropped whole, so when the next one
+ * would not fit the leftover lines stay blank rather than hold a partial region.
+ */
+export function planFrame(budget: number, chrome: Record<ChromeRegion, string[]>, footerLines: number): FramePlan {
+	// Only regions with content count as kept: an empty region costs nothing, so
+	// reporting it as "survived" would misdescribe the plan to the caller.
+	const kept = new Set<ChromeRegion>(DROP_ORDER.filter((region) => chrome[region].length > 0));
+	const tailHeight = (lines: number) => 1 + lines + 1;
+
+	for (const region of DROP_ORDER) {
+		if (measureChrome(chrome, kept) + tailHeight(footerLines) + 1 <= budget) break;
+		kept.delete(region);
+	}
+
+	let showFooter = true;
+	let showRule = true;
+	let bodyBudget = budget - measureChrome(chrome, kept) - tailHeight(footerLines);
+	if (bodyBudget < 1) {
+		showFooter = false;
+		bodyBudget = budget - measureChrome(chrome, kept) - 2; // spacer + bottom rule
+	}
+	if (bodyBudget < 1) {
+		showRule = false;
+		bodyBudget = budget - measureChrome(chrome, kept) - 1; // spacer only
+	}
+	if (bodyBudget < 1) {
+		// Below the minimum viable frame: the body keeps whatever is left and the
+		// tail is dropped entirely. The caller clamps the body to >= 1 line.
+		bodyBudget = Math.max(0, budget - measureChrome(chrome, kept));
+		showFooter = false;
+		showRule = false;
+	}
+
+	return { kept, bodyBudget, showFooter, showRule };
 }
 
 /** The visible range is reported in body *items*: option rows for a list, answers
@@ -794,51 +867,8 @@ export async function runTuiForm(
 				tabs: isMulti ? tabLines(maxW) : [],
 				prompt: !submitTab && q ? promptLines(q, maxW) : [],
 			};
-			const kept = new Set<ChromeRegion>(DROP_ORDER);
-
-			const chromeHeight = (): number => {
-				let h = 1; // top rule
-				const hasTitle = kept.has("title") && chrome.title.length > 0;
-				const hasDescription = kept.has("description") && chrome.description.length > 0;
-				if (hasTitle) h += chrome.title.length;
-				if (hasDescription) h += chrome.description.length;
-				if (hasTitle || hasDescription) h += 1;
-				if (kept.has("tabs") && chrome.tabs.length > 0) h += chrome.tabs.length + 1;
-				if (kept.has("prompt") && chrome.prompt.length > 0) h += chrome.prompt.length + 1;
-				return h;
-			};
-
 			const footerFull = wrapIndented(` ${theme.fg("dim", footerHint(q, true))}`, maxW);
 			const footerPlain = wrapIndented(` ${theme.fg("dim", footerHint(q, false))}`, maxW);
-
-			// Give up whole pinned regions until a body line still fits beside the
-			// reserved tail (spacer + footer + bottom rule).
-			const tailHeight = (footerLines: number) => 1 + footerLines + 1;
-			for (const region of DROP_ORDER) {
-				if (chromeHeight() + tailHeight(footerFull.length) + 1 <= budget) break;
-				if (kept.has(region) && chrome[region].length > 0) kept.delete(region);
-			}
-
-			let footer = footerFull;
-			let showFooter = true;
-			let showRule = true;
-			let bodyBudget = budget - chromeHeight() - tailHeight(footer.length);
-			if (bodyBudget < 1) {
-				showFooter = false;
-				footer = [];
-				bodyBudget = budget - chromeHeight() - 2; // spacer + bottom rule
-			}
-			if (bodyBudget < 1) {
-				showRule = false;
-				bodyBudget = budget - chromeHeight() - 1; // spacer only
-			}
-			if (bodyBudget < 1) {
-				// Below the minimum viable frame: the body keeps whatever is left and
-				// the tail is dropped entirely. The caller clamps to >= 1 line.
-				bodyBudget = Math.max(0, budget - chromeHeight());
-				showFooter = false;
-				showRule = false;
-			}
 
 			// The panel forwards keystrokes to the editor whenever it is the active
 			// input surface, so mark it focused: that makes it emit the cursor marker
@@ -854,10 +884,17 @@ export async function runTuiForm(
 							: optionsLayout(q, maxW)
 						: buildLayout([]);
 
+			// Plan against the plain footer first: only a body that actually overflows
+			// makes the panel print the longer paging hints.
+			const planned = planFrame(budget, chrome, footerPlain.length);
+			let layout = buildBody();
+			const plan =
+				layout.total > planned.bodyBudget ? planFrame(budget, chrome, footerFull.length) : planned;
+			const { kept, bodyBudget, showFooter, showRule } = plan;
+
 			// Row starts and totals never depend on which row holds the cursor, so a
 			// pending intent resolves against this layout and the body is rebuilt once
 			// afterwards to move the focus marker.
-			let layout = buildBody();
 			const hadPending = pendingScroll !== null;
 			applyPending(layout, bodyBudget);
 			if (hadPending) layout = buildBody();
@@ -888,7 +925,7 @@ export async function runTuiForm(
 			}
 
 			const view = windowBody(layout, bodyBudget, scrollOffset);
-			footer = view.clipped ? footerFull : footerPlain;
+			const footer = !showFooter ? [] : view.clipped ? footerFull : footerPlain;
 
 			const lines: string[] = [theme.fg("accent", "─".repeat(maxW))];
 			const hasTitle = kept.has("title") && chrome.title.length > 0;

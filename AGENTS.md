@@ -69,7 +69,10 @@ not a refactor.
   whole regions at a time; the body is windowed in rendered-line space, so a row
   taller than the window stays scrollable instead of vanishing. The line cache is
   keyed on `(width, rows)` because the host's resize path calls `requestRender()`
-  without `invalidate()`.
+  without `invalidate()`. The budget reserves the footer that will actually print:
+  the plain hints first, the longer clipped hints only once the body overflows, so
+  a clipping list never costs a chrome region one band too early. The budget is an
+  upper bound, not a fill target: rows no whole region can fill stay blank.
 - **Paging never truncates.** `PgUp`/`PgDn` move the window by one body height,
   `Home`/`End` jump between rows, and `↑`/`↓` wrap at the ends. Page keys resolve
   through `tui.select.pageUp`/`pageDown`, Home/End through
@@ -125,8 +128,9 @@ rendered frame text.
   `rows` and exposes `setRows()` so a test can simulate a resize.
 - `keys.test.ts` — navigation, selection, `Enter` vs `Space`, editors, cancel,
   paging/jump bindings and remaps.
-- `viewport.test.ts` — height bound, chrome drop order, indicator ranges, focused
-  row visibility, tall-row reachability, and the review body.
+- `viewport.test.ts` — height bound, footer-dependent budget, chrome drop order,
+  indicator ranges, focused row visibility, tall-row reachability, inline-edit
+  mode, and the review body.
 - `wrapping.test.ts` — no truncation, hanging indent, CJK width, long words, and
   the same width matrix bounded at `rows = 24`.
 - `blocked-status.test.ts` / `blocked-announce.test.ts` — both reports, message

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
+import { measureChrome, planFrame } from "../form.js";
 import type { Question } from "../schema.js";
-import { CTRL_END, CTRL_HOME, DOWN, END, HOME, PAGE_DOWN, PAGE_UP, RIGHT, mountForm } from "./support.js";
+import { CTRL_END, CTRL_HOME, DOWN, END, ENTER, HOME, PAGE_DOWN, PAGE_UP, RIGHT, UP, mountForm } from "./support.js";
 
 const ROWS = 24;
 const BUDGET = ROWS - 1;
@@ -202,6 +203,163 @@ describe("pinned chrome", () => {
 				assert.ok(!screen.includes("Let me configur\n"), `rows=${rows} rendered a partial description`);
 			}
 		}
+	});
+});
+
+describe("footer-dependent budget", () => {
+	// The clipped footer is longer than the plain one (it adds the paging hints),
+	// but a frame only prints it when the body overflows. Reserving that longer
+	// footer unconditionally used to cost a chrome region one band too early.
+	test("a body that fits never pays for paging hints it will not print", async () => {
+		const questions: Question[] = [
+			{ id: "a", type: "radio", prompt: "Pick a value", label: "Q", options: [{ value: "x", label: "Option 01" }] },
+		];
+
+		const withDescription = await mountForm(questions, {
+			rows: 16,
+			title: "Project Setup",
+			description: "Let me configure the project",
+		});
+		const described = withDescription.screen(20);
+		assert.ok(described.includes("Let me configur"), "the description must survive while the body fits");
+		assert.ok(!described.includes("PgUp/PgDn"), "an unclipped body must not advertise paging");
+		assert.ok(!/\(\d+-\d+ of \d+\)/.test(described), "an unclipped body must not show the range");
+		assert.ok(withDescription.render(20).length <= 15, "the frame must still respect the height budget");
+
+		const narrow = await mountForm(questions, { rows: 12 });
+		const prompt = narrow.screen(24);
+		assert.ok(prompt.includes("Pick a value"), "the prompt must survive while its body fits");
+		assert.ok(narrow.render(24).length <= 11, "the frame must still respect the height budget");
+	});
+
+	test("a clipped body gains the paging hints without losing a region it kept", async () => {
+		const f = await mountForm(CHECKLIST, { rows: 16, title: "Project Setup", description: "Let me configure the project" });
+		const screen = f.screen(60);
+		assert.ok(/of 21\)/.test(screen), "the 20-option list must still report its range");
+		assert.ok(screen.includes("PgUp/PgDn"), "a clipped body must advertise paging");
+		assert.ok(f.render(60).length <= 15, "the frame must still respect the height budget");
+	});
+
+	test("leftover rows stay blank instead of holding a partial region", async () => {
+		const questions: Question[] = [
+			{ id: "a", type: "radio", prompt: "Pick a value", label: "Q", options: [{ value: "x", label: "Option 01" }] },
+		];
+		const f = await mountForm(questions, {
+			rows: 9,
+			title: "Project Setup",
+			description: "Let me configure the project",
+		});
+		const lines = f.render(20);
+		assert.ok(lines.length <= 8, `frame was ${lines.length} lines`);
+		assert.ok(!lines.some((line) => line.includes("…")), "leftover rows must not be padded with an ellipsis");
+		assert.ok(!lines.join("\n").includes("Pick"), "the dropped prompt must not leave a fragment behind");
+	});
+});
+
+describe("frame plan", () => {
+	const blocks = (lines: { title?: number; description?: number; tabs?: number; prompt?: number }) => ({
+		title: Array.from({ length: lines.title ?? 0 }, (_, i) => ` title ${i}`),
+		description: Array.from({ length: lines.description ?? 0 }, (_, i) => ` description ${i}`),
+		tabs: Array.from({ length: lines.tabs ?? 0 }, (_, i) => ` tab ${i}`),
+		prompt: Array.from({ length: lines.prompt ?? 0 }, (_, i) => ` prompt ${i}`),
+	});
+
+	test("measures chrome as a rule, the regions and their separators", () => {
+		assert.equal(measureChrome(blocks({}), new Set()), 1, "an empty frame is still the top rule");
+		assert.equal(measureChrome(blocks({ title: 1 }), new Set(["title"])), 3, "title plus its blank line");
+		assert.equal(
+			measureChrome(blocks({ title: 1, description: 2 }), new Set(["title", "description"])),
+			5,
+			"title and a wrapped description share one blank separator",
+		);
+		assert.equal(measureChrome(blocks({ tabs: 1, prompt: 2 }), new Set(["tabs", "prompt"])), 6);
+		assert.equal(measureChrome(blocks({ prompt: 2 }), new Set()), 1, "dropped regions are not measured");
+	});
+
+	test("keeps every region while a body line still fits beside the tail", () => {
+		const chrome = blocks({ title: 1, description: 1, tabs: 1, prompt: 2 }); // 9 lines
+		const plan = planFrame(9 + (1 + 2 + 1) + 4, chrome, 2);
+		assert.equal(plan.kept.size, 4, "no region should be dropped when the body fits");
+		assert.equal(plan.bodyBudget, 4, "the body gets the remainder");
+		assert.ok(plan.showFooter && plan.showRule, "the tail survives");
+	});
+
+	test("drops whole regions in order and never below one body line", () => {
+		const chrome = blocks({ title: 1, description: 1, tabs: 1, prompt: 2 });
+		const order = ["description", "title", "tabs", "prompt"] as const;
+		const plan = planFrame(11, chrome, 1);
+		assert.deepEqual([...plan.kept], ["tabs", "prompt"], "the description and title go first");
+		assert.equal(plan.bodyBudget, 2);
+
+		for (let budget = 1; budget <= 40; budget++) {
+			const kept = planFrame(budget, chrome, 1).kept;
+			const survivors = order.filter((region) => kept.has(region));
+			assert.deepEqual(survivors, order.slice(order.length - survivors.length), `kept set must be a suffix at budget ${budget}`);
+		}
+	});
+
+	test("degrades the tail before it goes below one body line", () => {
+		const chrome = blocks({ title: 1, description: 1 });
+		const plan = planFrame(2, chrome, 3);
+		assert.equal(plan.kept.size, 0, "chrome goes first");
+		assert.equal(plan.showFooter, false, "then the hint line");
+		assert.equal(plan.showRule, false, "then the bottom rule");
+		assert.ok(plan.bodyBudget >= 1, "at least one body line survives");
+		assert.ok(measureChrome(chrome, plan.kept) + plan.bodyBudget <= 2, "the frame still fits the budget");
+	});
+
+	test("never plans a body larger than the budget", () => {
+		const chrome = blocks({ title: 2, description: 3, tabs: 1, prompt: 4 });
+		for (const footerLines of [0, 1, 3]) {
+			// `render` clamps the budget to >= 1; below that the top rule alone cannot fit.
+			for (let budget = 1; budget <= 60; budget++) {
+				const plan = planFrame(budget, chrome, footerLines);
+				assert.ok(plan.bodyBudget >= 0, `bodyBudget ${plan.bodyBudget} at budget ${budget}`);
+				assert.ok(plan.bodyBudget <= budget, `bodyBudget ${plan.bodyBudget} > ${budget}`);
+				assert.ok(measureChrome(chrome, plan.kept) + plan.bodyBudget <= budget, `overflow at budget ${budget}`);
+			}
+		}
+	});
+});
+
+describe("edit mode", () => {
+	const withComment: Question[] = [
+		{
+			id: "checks",
+			type: "checkbox",
+			prompt: "Which checks should run?",
+			label: "Checks",
+			allowComment: true,
+			options: options(20),
+		},
+	];
+
+	test("a long comment keeps the frame bounded and the caret visible", async () => {
+		const f = await mountForm(withComment, { rows: ROWS });
+		f.press(END, ENTER); // the comment row is the last row
+		assert.ok(f.screen(60).includes("Your comment"), "the comment editor should open");
+		for (const ch of "a long comment that wraps across several lines ".repeat(10)) f.press(ch);
+
+		const lines = f.render(60);
+		assert.ok(lines.length <= BUDGET, `edit frame was ${lines.length} lines`);
+		assert.ok(lines.some((line) => line.includes(CURSOR_MARKER)), "the caret must stay inside the frame");
+		const range = /\((\d+)-(\d+) of (\d+)\)/.exec(lines.join("\n"));
+		assert.ok(range, "a clipped editor must show its range");
+		assert.equal(range[3], "22", "the indicator counts rows (20 options + Other + comment)");
+		// The editor block belongs to the comment row, so the visible range must
+		// include that row rather than reporting the editor lines as their own item.
+		assert.equal(range[2], "22", "the range must include the row that owns the editor");
+	});
+
+	test("the Other editor is bounded too", async () => {
+		const f = await mountForm(withComment, { rows: ROWS });
+		f.press(END, UP, ENTER); // Other sits directly above the comment row
+		assert.ok(f.screen(60).includes("Your answer"), "the Other editor should open");
+		for (const ch of "another long custom answer that wraps ".repeat(15)) f.press(ch);
+
+		const lines = f.render(60);
+		assert.ok(lines.length <= BUDGET, `edit frame was ${lines.length} lines`);
+		assert.ok(lines.some((line) => line.includes(CURSOR_MARKER)), "the caret must stay inside the frame");
 	});
 });
 

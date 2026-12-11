@@ -236,6 +236,12 @@ described as components for task boundaries, not as separate files.
 - Budget is `max(1, resolveRows(tui) - 1)`; the reserved tail is the bottom rule
   (1 line) plus the wrapped footer hint lines (plus the indicator row, which
   replaces the existing blank spacer and therefore costs nothing extra).
+- The footer it measures is the footer that will actually print. A clipped body
+  shows the longer hint line (it gains the paging/jump keys), but whether the body
+  clips depends on the budget being computed, so the plan is made in two phases:
+  plan against the plain footer; if the body still overflows, re-plan against the
+  clipped footer. Reserving the longer footer for every frame would drop a chrome
+  region in the band where only the footer differs.
 - Drops whole regions in `DROP_ORDER = ["description", "title", "tabs", "prompt"]`
   while `reserved + chrome + 1 > budget`; never emits a partial region.
 - When even the minimum viable frame does not fit (`budget < reserved + 1`), applies
@@ -252,27 +258,39 @@ described as components for task boundaries, not as separate files.
 ```typescript
 type ChromeRegion = "description" | "title" | "tabs" | "prompt";
 
-interface ChromeBlock {
-  readonly region: ChromeRegion | "rule" | "footer";
-  readonly lines: readonly string[];
-}
-
+/** The share of the budget the body gets, and which chrome regions survived. */
 interface FramePlan {
-  readonly budget: number;
+  readonly kept: ReadonlySet<ChromeRegion>;
   readonly bodyBudget: number;
-  readonly dropped: readonly ChromeRegion[];
-  readonly footerReserved: boolean;
+  readonly showFooter: boolean;
+  readonly showRule: boolean;
 }
 
 declare function resolveRows(tui: TUI): number;
-declare function planFrame(chrome: readonly ChromeBlock[], rows: number): FramePlan;
+declare function measureChrome(
+  chrome: Record<ChromeRegion, string[]>,
+  kept: ReadonlySet<ChromeRegion>,
+): number;
+declare function planFrame(
+  budget: number,
+  chrome: Record<ChromeRegion, string[]>,
+  footerLines: number,
+): FramePlan;
 ```
-- Preconditions: `chrome` is already wrapped for the current width; `rows` may be
-  any number, including `0` or non-integer input from a stub.
-- Postconditions: `budget >= 1`; `bodyBudget >= 0`; `bodyBudget <= budget`;
-  `dropped` follows `DROP_ORDER`; every kept block is emitted with all of its lines.
+- Preconditions: `chrome` is already wrapped for the current width; `footerLines`
+  is the wrapped height of the footer that will print; `budget >= 1` (the renderer
+  clamps it, so a rule line always fits).
+- Postconditions: `bodyBudget >= 0`; `bodyBudget <= budget`; `kept` contains only
+  the regions with content and survives as a suffix of `DROP_ORDER` (regions are
+  only ever removed in that order); every kept region is emitted with all of its
+  lines. Rows that no whole region can fill are left blank.
 - Invariants: the bottom rule and footer are reserved before body space; the frame
   total never exceeds `budget`.
+- Amendment: `FramePlan` exposes the kept set plus the tail flags instead of a
+  separate `ChromeBlock` list and `dropped` array — the renderer needs to know what
+  survived, not a second copy of the lines, and the measurement above moved into
+  `measureChrome` so `planFrame` can be re-run for a second footer height. Both
+  helpers are exported so the frame suites can assert the arithmetic directly.
 
 #### C2 Body Layout
 
@@ -533,6 +551,9 @@ strategy is degraded rendering plus explicit invariants.
   `render`, then re-anchor focus if the window moved (4.9).
 - **Editor caret marker absent** (unfocused editor): treat the caret as the last
   editor line and keep the window at `maxOffset`.
+- **Rows left over after a drop**: emit nothing for them. Regions are never
+  rendered in part, so when the next whole region does not fit the frame is simply
+  shorter than `budget` (1.1 is an upper bound, not a fill target).
 
 ### Monitoring
 
