@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { CURSOR_MARKER } from "@earendil-works/pi-tui";
-import type { Question } from "../schema.js";
+import type { FormResult, Question } from "../schema.js";
 import { DOWN, END, ENTER, ESC, HOME, PAGE_DOWN, PAGE_UP, SPACE, TAB, mountForm } from "./support.js";
 
 const CHECKBOX: Question = { id: "a", type: "checkbox", prompt: "Pick", options: [{ value: "x", label: "X" }] };
@@ -243,5 +243,78 @@ describe("required answers gate single-question forms", () => {
 		f.press(ENTER);
 		assert.deepEqual(f.result?.answers[0].value, ["x"]);
 		assert.equal(f.result?.cancelled, false);
+	});
+
+	test("a comment on its own does not satisfy a required checkbox", async () => {
+		// Other is off so the row order is known: X, Y, comment.
+		const f = await mountForm([{ ...REQUIRED_CHECKBOX, allowOther: false, allowComment: true }]);
+		f.press(DOWN, DOWN, ENTER, "n", "o", "t", "e", ENTER); // open the comment, type, commit
+		f.press(HOME, ENTER); // back onto an option row: Enter there means "finish"
+		assert.equal(f.result, undefined, "a comment is not an answer");
+		assert.ok(f.screen().includes("Required: Pick at least one"));
+		f.press(ESC);
+		// The assert above narrows the live getter to undefined for the rest of the
+		// test, so widen it back before reading the settled result.
+		const settled = f.result as FormResult | undefined;
+		assert.equal(settled?.cancelled, true, "Esc still cancels");
+		assert.equal(settled?.answers[0].comment, "note", "the comment itself still survives");
+	});
+
+	test("a selection that was cleared again does not count", async () => {
+		const f = await mountForm([REQUIRED_CHECKBOX]);
+		f.press(SPACE, SPACE, ENTER); // toggle on, toggle off, then finish
+		assert.equal(f.result, undefined, "a cleared selection is not an answer");
+		assert.ok(f.screen().includes("Required: Pick at least one"));
+	});
+
+	test("a radio answer counts, and an unanswered required radio blocks the Submit tab", async () => {
+		const REQUIRED_RADIO: Question = {
+			id: "mode",
+			type: "radio",
+			prompt: "Mode",
+			label: "Mode",
+			required: true,
+			options: [{ value: "fast", label: "Fast" }],
+		};
+		const skipped = await mountForm([REQUIRED_RADIO, { ...REQUIRED_TEXT, required: false }]);
+		skipped.press(TAB, TAB, ENTER); // straight past the radio to the Submit tab
+		assert.equal(skipped.result, undefined, "an unanswered required radio must block submission");
+		assert.ok(skipped.screen().includes("Required: Mode"));
+
+		const answered = await mountForm([REQUIRED_RADIO]);
+		answered.press(ENTER); // Enter on the focused option selects it and finishes
+		assert.deepEqual(answered.result?.answers[0].value, "fast");
+	});
+
+	test("typing an answer clears the warning before the next finish", async () => {
+		const f = await mountForm([REQUIRED_TEXT]);
+		f.press(ENTER); // refused
+		assert.ok(f.screen().includes("Required: Notes"));
+		f.press("h", "i");
+		assert.ok(!f.screen().includes("Required:"), "typing must clear the warning");
+		f.press(ENTER);
+		assert.equal(f.result?.answers[0].value, "hi");
+	});
+
+	test("switching tabs clears the warning", async () => {
+		const f = await mountForm([REQUIRED_CHECKBOX, REQUIRED_TEXT]);
+		f.press(TAB, TAB, ENTER); // the Submit tab refuses
+		f.press(TAB); // back to the first question, where no review tail prints
+		assert.ok(!f.screen().includes("Required:"), "a tab switch must clear the warning");
+	});
+
+	test("the Submit tab prints the review tail and no footer band", async () => {
+		const f = await mountForm([REQUIRED_CHECKBOX, REQUIRED_TEXT]);
+		f.press(TAB, TAB, ENTER);
+		const band = f.screen().split("\n").filter((line) => line.includes("Required:"));
+		// Two would mean the band repeats what the review body already says.
+		assert.equal(band.length, 1, `the review tail must be the only refusal line, got ${JSON.stringify(band)}`);
+	});
+
+	test("a whitespace-only default does not satisfy a required text question", async () => {
+		const f = await mountForm([{ ...REQUIRED_TEXT, default: "   " }]);
+		f.press(ENTER);
+		assert.equal(f.result, undefined, "a pre-filled blank is not an answer");
+		assert.ok(f.screen().includes("Required: Notes"));
 	});
 });
