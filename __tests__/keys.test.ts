@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { CURSOR_MARKER } from "@earendil-works/pi-tui";
 import type { Question } from "../schema.js";
-import { DOWN, END, ENTER, ESC, HOME, PAGE_DOWN, PAGE_UP, SPACE, mountForm } from "./support.js";
+import { DOWN, END, ENTER, ESC, HOME, PAGE_DOWN, PAGE_UP, SPACE, TAB, mountForm } from "./support.js";
 
 const CHECKBOX: Question = { id: "a", type: "checkbox", prompt: "Pick", options: [{ value: "x", label: "X" }] };
 const NEXT: Question = { id: "b", type: "radio", prompt: "Then", options: [{ value: "z", label: "Z" }] };
@@ -150,5 +150,98 @@ describe("text question caret", () => {
 			frame.some((line) => line.includes(CURSOR_MARKER)),
 			"the caret line must stay inside the bounded frame",
 		);
+	});
+});
+
+describe("required answers gate single-question forms", () => {
+	const REQUIRED_CHECKBOX: Question = {
+		id: "pick",
+		type: "checkbox",
+		prompt: "Pick at least one",
+		label: "Pick at least one",
+		required: true,
+		options: [
+			{ value: "x", label: "X" },
+			{ value: "y", label: "Y" },
+		],
+	};
+	const REQUIRED_TEXT: Question = { id: "notes", type: "text", prompt: "Notes", label: "Notes", required: true };
+
+	test("Enter on an unanswered required checkbox keeps the form open and names it", async () => {
+		const f = await mountForm([REQUIRED_CHECKBOX]);
+		f.press(ENTER);
+		assert.equal(f.result, undefined, "an unanswered required checkbox must not finish the form");
+		assert.ok(f.screen().includes("Required: Pick at least one"), "the warning names the question");
+	});
+
+	test("Enter on an empty required text keeps the form open", async () => {
+		const f = await mountForm([REQUIRED_TEXT]);
+		f.press(ENTER);
+		assert.equal(f.result, undefined);
+		assert.ok(f.screen().includes("Required: Notes"));
+	});
+
+	test("a whitespace-only text answer counts as unanswered", async () => {
+		const f = await mountForm([REQUIRED_TEXT]);
+		f.press(SPACE, SPACE, SPACE, ENTER);
+		assert.equal(f.result, undefined, "whitespace must not satisfy a required text");
+	});
+
+	test("answering then Enter submits the previous answer unchanged", async () => {
+		const f = await mountForm([REQUIRED_CHECKBOX]);
+		f.press(ENTER); // refused
+		f.press(SPACE); // answer
+		f.press(ENTER); // submit
+		assert.deepEqual(f.result?.answers[0].value, ["x"]);
+		assert.equal(f.result?.cancelled, false);
+	});
+
+	test("a question that is not required may finish unanswered", async () => {
+		const f = await mountForm([{ ...REQUIRED_CHECKBOX, required: false }]);
+		f.press(ENTER);
+		assert.deepEqual(f.result?.answers[0].value, []);
+		assert.equal(f.result?.cancelled, false);
+	});
+
+	test("Esc still cancels while the gate holds the form open", async () => {
+		const f = await mountForm([REQUIRED_CHECKBOX]);
+		f.press(ENTER); // refused
+		f.press(ESC);
+		assert.equal(f.result?.cancelled, true);
+	});
+
+	test("a blank Other still finishes with the rephrase signal", async () => {
+		const f = await mountForm([{ ...REQUIRED_CHECKBOX, options: [{ value: "x", label: "X" }] }]);
+		// Down reaches the Other row, Enter opens it, a second Enter records the blank entry.
+		f.press(DOWN, ENTER, ENTER);
+		assert.equal(f.result?.answers[0].needsRephrase, true);
+	});
+
+	test("a refused finish clears the warning once an answer changes", async () => {
+		const f = await mountForm([REQUIRED_CHECKBOX]);
+		f.press(ENTER);
+		assert.ok(f.screen().includes("Required:"), "the warning shows after the refused attempt");
+		f.press(SPACE);
+		assert.ok(!f.screen().includes("Required:"), "answering must clear the warning");
+	});
+
+	test("the Submit tab still refuses while required questions are unanswered", async () => {
+		const f = await mountForm([REQUIRED_CHECKBOX, REQUIRED_TEXT]);
+		f.press(TAB, TAB); // to the Submit tab
+		f.press(ENTER);
+		assert.equal(f.result, undefined);
+		assert.ok(f.screen().includes("Required:"), "the review names the missing questions");
+	});
+
+	test("the Submit tab submits once every required question is answered", async () => {
+		const f = await mountForm([
+			REQUIRED_CHECKBOX,
+			{ id: "notes", type: "text", prompt: "Notes", label: "Notes", required: false },
+		]);
+		f.press(SPACE);
+		f.press(TAB, TAB);
+		f.press(ENTER);
+		assert.deepEqual(f.result?.answers[0].value, ["x"]);
+		assert.equal(f.result?.cancelled, false);
 	});
 });

@@ -17,6 +17,7 @@
   underneath it.
 - `npm run preview -- --rows 24 --scenario options` renders a clipped list outside pi.
 - Report program status `blocked` (kind `question`) while the full-screen form waits for an answer, so status-aware terminals stop showing pi as busy. The message falls back from the form title to the first question's prompt and label.
+- Enforce `required` on single-question forms. `Enter` on an unanswered required checkbox or text question no longer closes the form with `{ value: [] }` / `{ value: "" }`; the panel stays open and shows a warning naming the missing questions until they are answered. A whitespace-only text answer (typed or pre-filled as a default) counts as unanswered, while a blank `Other` still finishes with the rephrase signal, and `Esc` still cancels at any time.
 - Announce the same wait as `herdr:blocked` on pi's extension event bus, so herdr 0.9.5 — which predates program status — reports pi as blocked too.
 - Add program-status and blocked-announcement regression tests that assert both reports, their message precedence, and that both clear.
 

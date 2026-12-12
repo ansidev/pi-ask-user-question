@@ -1,0 +1,22 @@
+{
+  "feature_name": "required-enforcement",
+  "created_at": "2026-12-11T05:07:18Z",
+  "updated_at": "2026-12-11T07:02:09Z",
+  "language": "en",
+  "phase": "tasks-generated",
+  "approvals": {
+    "requirements": {
+      "generated": true,
+      "approved": true
+    },
+    "design": {
+      "generated": true,
+      "approved": true
+    },
+    "tasks": {
+      "generated": true,
+      "approved": true
+    }
+  },
+  "ready_for_implementation": true
+}

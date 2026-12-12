@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
 import { measureChrome, planFrame } from "../form.js";
 import type { Question } from "../schema.js";
-import { CTRL_END, CTRL_HOME, DOWN, END, ENTER, HOME, PAGE_DOWN, PAGE_UP, RIGHT, UP, mountForm } from "./support.js";
+import { CTRL_END, CTRL_HOME, DOWN, END, ENTER, HOME, PAGE_DOWN, PAGE_UP, RIGHT, SPACE, UP, mountForm } from "./support.js";
 
 const ROWS = 24;
 const BUDGET = ROWS - 1;
@@ -479,5 +479,48 @@ describe("parity with the pre-window renderer", () => {
 			" ↑↓ navigate • Tab/←→ navigate • Enter select • Esc cancel",
 			rule,
 		]);
+	});
+});
+
+describe("refusal band and the frame bound", () => {
+	const MISSING: Question = {
+		id: "pick",
+		type: "checkbox",
+		prompt: "Pick at least one",
+		label: "Pick at least one",
+		required: true,
+		options: options(20),
+	};
+
+	test("the refusal band stays inside a 24-row frame and keeps the hints visible", async () => {
+		const f = await mountForm([MISSING], { rows: ROWS });
+		f.press(ENTER); // refused: the band appears
+		for (const width of [20, 30, 40, 52, 60, 80, 100, 120, 200]) {
+			const lines = f.render(width);
+			assert.ok(lines.length > 0, `empty frame at width ${width}`);
+			assert.ok(lines.length <= BUDGET, `${lines.length} lines > ${BUDGET} at width ${width}`);
+			assert.ok(
+				lines.some((line) => line.includes("Esc cancel") || line.includes("cancel")),
+				`the footer hints must stay visible at width ${width}`,
+			);
+		}
+	});
+
+	test("a refused finish on a very short terminal still renders a bounded frame", async () => {
+		for (const rows of [1, 2, 3, 4]) {
+			const f = await mountForm([MISSING], { rows });
+			f.press(ENTER);
+			const lines = f.render(60);
+			assert.ok(lines.length > 0, `empty frame at rows ${rows}`);
+			assert.ok(lines.length <= Math.max(rows - 1, 1), `${lines.length} lines > ${rows - 1} at rows ${rows}`);
+		}
+	});
+
+	test("the warning renders in the refused frame and clears once answered", async () => {
+		const f = await mountForm([MISSING], { rows: ROWS });
+		f.press(ENTER);
+		assert.ok(f.screen(60).includes("Required: Pick at least one"), "the same frame names the question");
+		f.press(SPACE);
+		assert.ok(!f.screen(60).includes("Required:"), "answering clears the warning");
 	});
 });

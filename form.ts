@@ -287,6 +287,10 @@ export async function runTuiForm(
 		// the wrapping) to be meaningful, so key handlers only record an intent.
 		let scrollOffset = 0;
 		let pendingScroll: PendingScroll | null = null;
+		// Labels of the required questions that blocked the last finish attempt.
+		// Transient user feedback: cleared by any answer-changing input, so the
+		// band only ever describes the attempt that has just been refused.
+		let refused: string[] | null = null;
 		// The frame is cached because the host renders every frame; the key includes
 		// the terminal height, which the host never signals via invalidate().
 		let cached: { width: number; rows: number; lines: string[] } | undefined;
@@ -353,6 +357,8 @@ export async function runTuiForm(
 		function switchTab(idx: number) {
 			commitEditor();
 			exitEditMode();
+			// Changing tabs is a deliberate move away from the refused attempt.
+			refused = null;
 			currentTab = ((idx % totalTabs) + totalTabs) % totalTabs;
 			cursorIdx = 0;
 			scrollOffset = 0;
@@ -362,13 +368,33 @@ export async function runTuiForm(
 		}
 
 		function advance() {
-			if (!isMulti) submit(false);
+			if (!isMulti) tryFinish();
 			else switchTab(currentTab < questions.length - 1 ? currentTab + 1 : questions.length);
 		}
 
 		function submit(cancelled: boolean) {
 			commitEditor();
 			finish({ title, questions, answers: store.toAnswers(), cancelled });
+		}
+
+		/**
+		 * The only path to a successful finish.
+		 *
+		 * Commits the editor first, so an answer that is still being typed counts,
+		 * then refuses while any required question is unanswered: the panel stays
+		 * open and names what is missing. Cancelling (`submit(true)`) deliberately
+		 * bypasses this gate — an incomplete form must never trap the user.
+		 */
+		function tryFinish(): boolean {
+			commitEditor();
+			if (!store.allRequiredAnswered()) {
+				refused = store.missingLabels();
+				refresh();
+				return false;
+			}
+			refused = null;
+			submit(false);
+			return true;
 		}
 
 		function startEdit(q: NormalizedQuestion, mode: Exclude<EditMode, null>) {
@@ -390,8 +416,10 @@ export async function runTuiForm(
 				}
 				const wasComment = editMode === "comment";
 				exitEditMode();
-				if (wasComment) refresh();
-				else advance();
+				if (wasComment) {
+					refused = null;
+					refresh();
+				} else advance();
 				return;
 			}
 			const q = curQ();
@@ -458,8 +486,10 @@ export async function runTuiForm(
 					const wasComment = editMode === "comment";
 					commitEditor();
 					exitEditMode();
-					if (wasComment) refresh();
-					else advance();
+					if (wasComment) {
+						refused = null;
+						refresh();
+					} else advance();
 					return;
 				}
 				if (isMulti && isTab(data)) {
@@ -490,6 +520,8 @@ export async function runTuiForm(
 					submit(true);
 					return;
 				}
+				// Typing is an answer-changing input, so the refusal is stale.
+				refused = null;
 				editor.handleInput(data);
 				refresh();
 				return;
@@ -498,7 +530,7 @@ export async function runTuiForm(
 			// ── Submit tab ───────────────────────────────────────────────────
 			if (isSubmitTab()) {
 				if (isCancel(data)) submit(true);
-				else if (isConfirm(data) && store.allRequiredAnswered()) submit(false);
+				else if (isConfirm(data)) tryFinish();
 				else if (isTab(data) || isNextTab(data)) switchTab(0);
 				else if (isPrevTab(data)) switchTab(currentTab - 1);
 				else if (isPageUp(data)) scrollPage(-1);
@@ -558,6 +590,7 @@ export async function runTuiForm(
 				const opt = q.options[cursorIdx];
 				if (opt) {
 					store.toggleChecked(q.id, opt.value);
+					refused = null;
 					refresh();
 				}
 				return;
@@ -577,6 +610,7 @@ export async function runTuiForm(
 				const opt = q.options[cursorIdx];
 				if (opt) {
 					store.setRadio(q.id, opt);
+					refused = null;
 					advance();
 				}
 				return;
@@ -867,8 +901,16 @@ export async function runTuiForm(
 				tabs: isMulti ? tabLines(maxW) : [],
 				prompt: !submitTab && q ? promptLines(q, maxW) : [],
 			};
-			const footerFull = wrapIndented(` ${theme.fg("dim", footerHint(q, true))}`, maxW);
-			const footerPlain = wrapIndented(` ${theme.fg("dim", footerHint(q, false))}`, maxW);
+			// A refused finish names what is still required as a footer band, so it is
+			// budgeted by the existing footer accounting instead of claiming a new
+			// region. The Submit tab already lists the missing questions in its review
+			// tail, so the band stays out of there to avoid saying it twice.
+			const notice =
+				refused && refused.length > 0 && !submitTab
+					? wrapIndented(` ${theme.fg("warning", `Required: ${refused.join(", ")}`)}`, maxW)
+					: [];
+			const footerFull = [...wrapIndented(` ${theme.fg("dim", footerHint(q, true))}`, maxW), ...notice];
+			const footerPlain = [...wrapIndented(` ${theme.fg("dim", footerHint(q, false))}`, maxW), ...notice];
 
 			// The panel forwards keystrokes to the editor whenever it is the active
 			// input surface, so mark it focused: that makes it emit the cursor marker

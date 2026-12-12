@@ -31,6 +31,9 @@ npm run preview -- --width 40 --scenario checkbox --keys " ,down, "
 one key at a time and prints a frame after each press. Reach for it before
 launching a full pi session.
 
+A fresh worktree has no `node_modules`; run `npm ci` once before `npm test` or
+`npm run preview` (a bare checkout fails with `tsx: command not found`).
+
 No build step, no bundler. `pi` loads `./index.ts` directly (see `package.json →
 pi.extensions`). Imports use `./x.js` specifiers even though the sources are `.ts` —
 that is `NodeNext` resolution, not a typo.
@@ -87,6 +90,13 @@ not a refactor.
 - **`Space` is the only toggle on checkbox questions.** `Enter` always means
   "done here" and advances — it never toggles the focused option. On `Other` and
   `✎` rows, `Enter` opens the editor instead of advancing.
+- **Required answers are enforced on every finish path.** `tryFinish()` in
+  `form.ts` is the only route to a successful `submit(false)`: a single-question
+  `Enter`, the Submit-tab confirm, and the editor's defensive submit all pass
+  through it. While a required question is unanswered the panel stays open and
+  names the labels in a footer warning (`Required: …`); a whitespace-only text
+  answer, typed or pre-filled as a default, is not an answer. `submit(true)`
+  (cancel/abort) deliberately bypasses the gate.
 - **Blank `Other` is a rephrase request, not an empty answer.** It returns
   `REPHRASE_SIGNAL`, sets `needsRephrase: true` on the answer, and appends a
   trailing note telling the LLM to reformulate instead of re-asking.
@@ -139,6 +149,60 @@ rendered frame text.
 When you fix a panel bug, add a keystroke test that reproduces it. When you change
 a layout constant, `wrapping.test.ts` and `viewport.test.ts` are where it will show
 up. `npm run preview -- --rows 24 --scenario options` renders the clipped list.
+
+### End-to-end in a real pi session
+
+`npm test` stubs the host, so it cannot catch a registration or host-dispatch
+problem. Load the extension into pi and drive the real panel instead:
+
+```bash
+pi -e ./index.ts          # from this repo; pass an absolute path elsewhere
+```
+
+When you launch from inside another pi session, clear the inherited session
+identity first — otherwise the child pi reuses the parent's session file:
+
+```bash
+env -u PI_SESSION_ID -u PI_SESSION_FILE -u PI_CODING_AGENT \
+  pi --agent-dir ~/.pi/agent-dev --session-dir ~/.pi/sessions-dev -e ./index.ts
+```
+
+There is no `/tools` command that proves the load; the proof is the model calling
+`ask_user_question` and the panel rendering. The panel only renders the result —
+it never prints the returned JSON — so ask the model to echo the answer object
+when you need to see `value`, `cancelled`, or `needsRephrase`.
+
+Walk the same contracts the tests pin, with real key dispatch:
+
+| Scenario | Keys | Expected |
+| --- | --- | --- |
+| required checkbox, unanswered | `Enter` | stays open, `Required: <label>` |
+| required checkbox, then answered | `Space`, `Enter` | warning clears, then returns the selection |
+| required text, empty and spaces | `Enter`, then `"   "`, `Enter` | stays open both times |
+| required text, real answer | type, `Enter` | returns the trimmed string |
+| blank `Other` | `↓` to Other, `Enter`, `Enter` | returns `needsRephrase: true` |
+| `required: false` | `Enter` | returns immediately, unanswered |
+| multi-question Submit tab | `Tab` to Submit, `Enter` | stays open; review lists missing labels |
+| cancel from any state | `Esc` | returns `cancelled: true` |
+
+Inside Herdr, spawn this in its own tab and drive it without switching focus:
+`herdr agent prompt <pane> "…"` to make the model call the tool,
+`herdr agent send-keys <pane> enter|space|esc|down|tab` for the panel, and
+`herdr pane read <pane> --source recent` to read the frame.
+
+Record the run as a results table, one row per test case, with exactly these
+columns:
+
+- `#` — test-case number (`TC-1`, `TC-2`, …)
+- `Name` — short description of the case
+- `Actions` — the keystrokes or steps performed
+- `Expected` — what the contract requires
+- `Actual` — the text observed on the frame, quoted, not paraphrased
+- `Verdict` — `Pass` or `Fail`
+
+A verdict without the observed `Actual` text is not evidence. One row per case,
+including the cases that fail — a table with every row `Pass` and no quoted frame
+text proves nothing.
 
 ## Conventions
 

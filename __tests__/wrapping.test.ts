@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { Question } from "../schema.js";
-import { RIGHT, mountForm } from "./support.js";
+import { ENTER, RIGHT, mountForm } from "./support.js";
 
 const LONG_PROMPT =
 	"Which database engine should we standardize on for the multi-tenant analytics workload that also needs geospatial indexing and time-series rollups?";
@@ -88,6 +88,42 @@ describe("wrapping", () => {
 					`frame ${lines.length} lines > ${BUDGET} at width ${w}, tab ${tab}`,
 				);
 			}
+		}
+	});
+});
+
+describe("refusal warning wrapping", () => {
+	test("a long missing label wraps instead of clipping at every width", async () => {
+		// A short prompt isolates the long text to the warning label, so the only
+		// place it can appear is the refusal band.
+		const f = await mountForm(
+			[
+				{
+					id: "a",
+					type: "checkbox",
+					prompt: "Pick",
+					label: LONG_PROMPT,
+					required: true,
+					options: [{ value: "x", label: "X" }],
+				},
+			],
+			{ rows: ROWS },
+		);
+		f.press(ENTER); // refused: the warning carries the long label
+		for (const w of WIDTHS) {
+			const lines = f.render(w);
+			assert.ok(lines.length <= BUDGET, `frame ${lines.length} lines > ${BUDGET} at width ${w}`);
+			for (const line of lines) {
+				assert.ok(!line.includes("…"), `ellipsis at width ${w}: ${JSON.stringify(line)}`);
+				assert.ok(
+					visibleWidth(line) <= Math.min(w, 120),
+					`overflow ${visibleWidth(line)} > ${Math.min(w, 120)} at width ${w}`,
+				);
+			}
+		}
+		const blob = f.render(40).join(" ").replace(/\s+/g, " ");
+		for (const word of LONG_PROMPT.split(" ")) {
+			assert.ok(blob.includes(word), `lost word "${word}" from the wrapped warning`);
 		}
 	});
 });

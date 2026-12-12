@@ -38,7 +38,9 @@ export class AnswerStore {
 			if (q.type === "checkbox") {
 				this.checked.set(q.id, new Set(Array.isArray(q.default) ? q.default : []));
 			} else if (q.type === "text" && typeof q.default === "string") {
-				this.text.set(q.id, q.default);
+				// Prefill through setText so a default obeys the same trim rule as a
+				// typed answer: a whitespace-only default reads as unanswered.
+				this.setText(q.id, q.default);
 			} else if (q.type === "radio" && typeof q.default === "string") {
 				const opt = q.options.find((o) => o.value === q.default);
 				if (opt) this.setRadio(q.id, opt);
