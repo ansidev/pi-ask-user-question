@@ -53,8 +53,8 @@ describe("wrapping", () => {
 					assert.ok(!line.includes("..."), `ellipsis at width ${w}, tab ${tab}: ${JSON.stringify(line)}`);
 					assert.ok(!line.includes("…"), `unicode ellipsis at width ${w}, tab ${tab}: ${JSON.stringify(line)}`);
 					assert.ok(
-						visibleWidth(line) <= Math.min(w, 120),
-						`overflow ${visibleWidth(line)} > ${Math.min(w, 120)} at width ${w}, tab ${tab}`,
+						visibleWidth(line) <= w,
+						`overflow ${visibleWidth(line)} > ${w} at width ${w}, tab ${tab}`,
 					);
 				}
 			}
@@ -116,14 +116,58 @@ describe("refusal warning wrapping", () => {
 			for (const line of lines) {
 				assert.ok(!line.includes("…"), `ellipsis at width ${w}: ${JSON.stringify(line)}`);
 				assert.ok(
-					visibleWidth(line) <= Math.min(w, 120),
-					`overflow ${visibleWidth(line)} > ${Math.min(w, 120)} at width ${w}`,
+					visibleWidth(line) <= w,
+					`overflow ${visibleWidth(line)} > ${w} at width ${w}`,
 				);
 			}
 		}
 		const blob = f.render(40).join(" ").replace(/\s+/g, " ");
 		for (const word of LONG_PROMPT.split(" ")) {
 			assert.ok(blob.includes(word), `lost word "${word}" from the wrapped warning`);
+		}
+	});
+});
+
+describe("full terminal width", () => {
+	// The panel used to cap itself at 120 columns, so "no line exceeds w" passed at
+	// any w > 120 for the wrong reason. These assertions are two-sided on purpose:
+	// the bound alone would let the cap come back unnoticed.
+	const WIDE = WIDTHS[WIDTHS.length - 1]; // 200
+	const CAP = 120;
+
+	test("a wide render is actually wide, and still bounded by its width", async () => {
+		for (let tab = 0; tab < QUESTIONS.length + 1; tab++) {
+			const f = await mount(tab, { rows: ROWS });
+			const lines = f.render(WIDE);
+			const widest = Math.max(...lines.map((line) => visibleWidth(line)));
+			for (const line of lines) {
+				assert.ok(
+					visibleWidth(line) <= WIDE,
+					`overflow ${visibleWidth(line)} > ${WIDE} at width ${WIDE}, tab ${tab}`,
+				);
+			}
+			assert.ok(
+				widest > CAP,
+				`widest line ${widest} <= ${CAP} at width ${WIDE}, tab ${tab}: the panel is still capped`,
+			);
+		}
+	});
+
+	test("a wider width is picked up on the next render of the same form", async () => {
+		const f = await mount(0, { rows: ROWS });
+		const narrow = Math.max(...f.render(60).map((line) => visibleWidth(line)));
+		assert.ok(narrow <= 60, `narrow render overflowed: ${narrow} > 60`);
+		const wide = Math.max(...f.render(WIDE).map((line) => visibleWidth(line)));
+		assert.ok(wide > CAP, `re-render at ${WIDE} stayed at ${wide} columns: the width was cached`);
+	});
+
+	// A negative width used to reach `"─".repeat(maxW)` and throw a RangeError.
+	test("a zero or negative width still yields a bounded, non-empty frame", async () => {
+		const f = await mount(0, { rows: ROWS });
+		for (const w of [0, -1, -120]) {
+			const lines = f.render(w);
+			assert.ok(lines.length > 0, `empty frame at width ${w}`);
+			assert.ok(lines.length <= BUDGET, `frame ${lines.length} lines > ${BUDGET} at width ${w}`);
 		}
 	});
 });

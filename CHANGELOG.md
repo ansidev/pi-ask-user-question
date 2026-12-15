@@ -4,6 +4,13 @@
 
 ### Patch Changes
 
+- Let the question panel use the full terminal width. `render(width)` no longer
+  caps itself at 120 columns, so on a wide terminal the form fills the window
+  instead of sitting in a 120-column block with a dead zone beside it, and long
+  prompts, descriptions and option labels wrap at the width they actually have.
+  A zero or negative width now renders a bounded frame instead of throwing. The
+  width is the host's; nothing exceeds it, nothing is truncated, and
+  `wrapping.test.ts` asserts both directions so the cap cannot return unnoticed.
 - Bound the question panel to the terminal height (`rows - 1`) and page long option
   lists in rendered-line space, so a tall form no longer loses its title, prompt
   and first options off the top. `PgUp`/`PgDn` scroll by a window, `Home`/`End`

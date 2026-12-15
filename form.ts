@@ -889,7 +889,12 @@ export async function runTuiForm(
 			const rows = resolveRows(tui);
 			if (cached && cached.width === width && cached.rows === rows) return cached.lines;
 
-			const maxW = Math.min(width, 120);
+			// The host owns the width; the panel's only job is to render within it. The
+			// floor keeps the value total — a zero or negative width must not reach
+			// `"─".repeat(maxW)` or `editor.render(maxW - n)`. No ceiling: an unexplained
+			// 120 hid most of a wide terminal, and a readability limit would need its own
+			// measured justification.
+			const maxW = Math.max(1, width);
 			// One row stays free for whatever the host draws under/over the panel.
 			const budget = Math.max(1, rows - 1);
 			const submitTab = isSubmitTab();

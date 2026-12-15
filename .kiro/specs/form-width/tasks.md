@@ -1,0 +1,53 @@
+# Implementation Plan
+
+- [ ] 1. Install dev dependencies and record the pre-change baseline
+  - `npm ci` in the worktree so `tsx`, the peer packages and `tsc` resolve
+  - `npm test` and `npm run typecheck` both pass before any source edit; capture the pass counts
+  - Observable: `tsx --test` runs the existing keystroke/viewport/wrapping suite to completion with zero failures, and `tsc --noEmit` exits 0
+  - _Requirements: 3.1, 3.3, 3.4_
+
+- [ ] 2. Core: the panel renders at the host width
+- [ ] 2.1 Derive the layout width from the host with no ceiling
+  - Replace the capped width expression in the panel renderer with the host width guarded by a 1-column floor
+  - Every region (rules, title, description, tab bar, prompt, option rows, editor, review body, required band, footer) keeps using that single width value; no second width, no lookup of the terminal's reported columns
+  - Keep the height budget, chrome drop order, windowing and paging arithmetic untouched
+  - Observable: `npm run preview -- --width 200 --scenario options` renders the panel's horizontal rule at the same 200 columns as the harness rule (previously 120), and `npm run preview -- --width 60` is unchanged
+  - _Boundary: Width derivation_
+  - _Requirements: 1.1, 1.2, 1.3, 1.5, 2.1, 3.2_
+- [ ] 2.2 Correct the overflow bounds in the wrapping suite
+  - The four "never overflows" bound expressions stop clamping the expectation at 120 columns and assert against the width each frame was rendered at
+  - Existing long-word, CJK and full-text cases stay as they are and now run genuinely above 120 columns
+  - Deliberately sequenced, not parallel: this task and the two-sided test edit the same file, and the corrected bound is only meaningfully exercised once the panel can exceed 120 columns
+  - Observable: every corrected assertion passes across the width matrix (20-200), and each one measures the rendered line against the width it was rendered at
+  - _Boundary: Width invariant tests_
+  - _Requirements: 2.1, 2.3, 2.4, 2.5, 2.6_
+- [ ] 2.3 Add the two-sided width invariant, the redraw assertion and the degenerate-width control
+  - Assert at a 200-column render that no line exceeds 200 and at least one line is wider than 120
+  - Assert the redraw: one mounted form rendered at 60 columns and then at 200 columns re-renders at 200, so a greater host width is picked up on the next render
+  - Cover all tabs of a multi-question form so the review body and editor block are included
+  - Cover the degenerate widths: a render at width 0 and at a negative width returns a bounded, non-empty frame instead of throwing, while a positive width still renders at that width
+  - Prove the 120-column assertion bites: temporarily restore the cap in form.ts, watch the new test fail, then revert the file to the uncapped expression
+  - Observable: the new test fails against the capped renderer and passes against the uncapped one; degenerate widths return frames rather than exceptions; failure messages name the width and the measured line width
+  - _Boundary: Width derivation, Width invariant tests_
+  - _Depends: 2.1_
+  - _Requirements: 1.3, 1.4, 1.5, 2.1, 2.2_
+
+- [ ] 3. Record the full-width contract and the user-visible change
+  - Add the width contract to the behavioural-contracts list in AGENTS.md beside the frame-height contract: the panel renders at the host-provided width and no line exceeds it
+  - Add an Unreleased/patch changelog entry describing the panel using the full terminal width and no longer capping at 120 columns
+  - Observable: both files state the contract in user-observable terms without naming the internal variable, and the feature diff against the worktree's base branch local `main` names exactly the four files from the design's Modified Files list (`form.ts`, `__tests__/wrapping.test.ts`, `AGENTS.md`, `CHANGELOG.md`) and nothing else — checked with `git status --porcelain -- form.ts __tests__ AGENTS.md CHANGELOG.md` while the work is still uncommitted, or `git diff --stat main...HEAD` once it is committed on the issue branch
+  - _Requirements: 4.1, 4.2_
+
+- [ ] 4. Validation
+- [ ] 4.1 Full regression sweep at every width
+  - `npm run typecheck` and `npm test` green; the viewport height/navigation matrix passes with no edit to its file
+  - Blocked-status and blocked-announcement suites still pass untouched
+  - Observable: a clean run with zero failures and zero edits to viewport/support/preview files
+  - _Boundary: Height regression matrix_
+  - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5_
+- [ ] 4.2 Confirm a wide form in a live pi session
+  - Prerequisite: the observing terminal must be wider than 120 columns; if none is available, the `--width 200` preview frame from 2.1 is the evidence of record for the width claims and this task covers only dispatch and result
+  - Launch pi from the worktree with the inherited session identity cleared, load the extension, and have the model call the tool
+  - Record the observed frame as quoted text proving the panel spans the terminal width, plus the echoed answer object
+  - Observable: on a >120-column terminal the live frame shows the form at full terminal width (not a 120-column block) and the tool result returns normally
+  - _Requirements: 1.1, 1.3, 2.1, 2.2_

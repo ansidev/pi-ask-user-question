@@ -67,6 +67,12 @@ not a refactor.
   continuation lines that inherit the leading indent. Wrapping goes through
   pi-tui's `wrapTextWithAnsi` so ANSI colors survive line breaks and CJK glyphs
   measure correctly; a single over-long word is broken, not clipped.
+- **The panel fills the width it is given.** `render(width)` uses the host's
+  component width directly — there is no internal column cap. Nothing exceeds
+  `width` visible columns, and a wider terminal yields a wider panel (a 200-column
+  terminal gets a 200-column rule). Never reintroduce a maximum without a measured
+  justification: `wrapping.test.ts` asserts both directions, so a returning cap
+  fails the suite rather than sliding through as a layout tweak.
 - **The frame never exceeds the terminal.** `render` budgets `terminal.rows - 1`
   lines. Chrome (description → title → tab bar → prompt) is dropped in that order,
   whole regions at a time; the body is windowed in rendered-line space, so a row
