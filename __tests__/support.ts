@@ -7,6 +7,11 @@
  * the real form at any terminal height in three lines.
  */
 
+import {
+	getCapabilities,
+	setCapabilities,
+	type TerminalCapabilities,
+} from "@earendil-works/pi-tui";
 import { runTuiForm } from "../form.js";
 import { normalize, type FormResult, type Question } from "../schema.js";
 
@@ -57,6 +62,8 @@ export interface MountOptions {
 	description?: string | undefined;
 	/** Overrides merged over {@link DEFAULT_KEYS}; an empty array unbinds an action. */
 	keys?: Record<string, string[]>;
+	/** Theme stub handed to the panel; defaults to {@link makeTheme}. */
+	theme?: never;
 }
 
 export interface MountedForm {
@@ -73,8 +80,56 @@ export interface MountedForm {
 	readonly result: FormResult | undefined;
 }
 
+/** The theme surface the panel uses, including the hooks Markdown calls. */
+export interface ThemeStub {
+	fg(token: string, text: string): string;
+	bold(text: string): string;
+	italic(text: string): string;
+	underline(text: string): string;
+	strikethrough(text: string): string;
+}
+
+/** Pass-through theme: text renders as written, with no ANSI. */
 export function makeTheme(): never {
-	return { fg: (_c: string, x: string) => x, bold: (x: string) => x } as never;
+	const stub: ThemeStub = {
+		fg: (_c, x) => x,
+		bold: (x) => x,
+		italic: (x) => x,
+		underline: (x) => x,
+		strikethrough: (x) => x,
+	};
+	return stub as never;
+}
+
+/**
+ * Records every style call as a marker, so a test can assert which token or
+ * emphasis was applied without matching ANSI escape sequences.
+ */
+export function makeTaggingTheme(): never {
+	const stub: ThemeStub = {
+		fg: (c, x) => `<${c}>${x}</${c}>`,
+		bold: (x) => `<b>${x}</b>`,
+		italic: (x) => `<i>${x}</i>`,
+		underline: (x) => `<u>${x}</u>`,
+		strikethrough: (x) => `<s>${x}</s>`,
+	};
+	return stub as never;
+}
+
+/**
+ * Pin hyperlink support for one assertion: markdown links render as OSC 8 when
+ * the terminal advertises hyperlinks and as `text (url)` otherwise. The detected
+ * set is restored afterwards so other suites see the real environment.
+ */
+export function withHyperlinks<T>(enabled: boolean, fn: () => T): T {
+	const saved = getCapabilities();
+	const pinned: TerminalCapabilities = { ...saved, hyperlinks: enabled };
+	setCapabilities(pinned);
+	try {
+		return fn();
+	} finally {
+		setCapabilities(saved);
+	}
 }
 
 export function makeTui(rows = 40): TuiStub {
@@ -88,7 +143,7 @@ export function makeKeybindings(overrides: Record<string, string[]> = {}): never
 
 export async function mountForm(questions: Question[], options: MountOptions = {}): Promise<MountedForm> {
 	const tui = makeTui(options.rows ?? 40);
-	const theme = makeTheme();
+	const theme = options.theme ?? makeTheme();
 	const kb = makeKeybindings(options.keys);
 
 	let panel:

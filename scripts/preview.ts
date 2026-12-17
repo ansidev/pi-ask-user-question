@@ -18,7 +18,13 @@ import { normalize, type Question } from "../schema.js";
 
 // Same stubs the test suite uses: a theme that passes text through untouched, a
 // fixed terminal size, and pi's default select/editor bindings.
-const theme = { fg: (_c: string, x: string) => x, bold: (x: string) => x } as never;
+const theme = {
+	fg: (_c: string, x: string) => x,
+	bold: (x: string) => x,
+	italic: (x: string) => x,
+	underline: (x: string) => x,
+	strikethrough: (x: string) => x,
+} as never;
 const tui = { requestRender: () => {}, terminal: { rows: 24, columns: 120 } };
 
 const KEYBINDINGS: Record<string, string[]> = {
@@ -88,6 +94,20 @@ const SCENARIOS: Record<string, Question[]> = {
 			})),
 		},
 	],
+	// Markdown carried by every markdown-bearing region: title, description, prompt.
+	markdown: [
+		{
+			id: "style",
+			type: "radio",
+			prompt:
+				"**Pick a color** for `docs`\n\n- red\n- green\n\n> quoted note\n\n## Details\n\nSee [the guide](https://example.com/guide) and *choose carefully*.",
+			label: "Style",
+			options: [
+				{ value: "red", label: "Red" },
+				{ value: "green", label: "Green" },
+			],
+		},
+	],
 	// The full sample from the README: multi-question, so the Submit tab exists.
 	multi: [
 		{
@@ -144,7 +164,13 @@ async function main() {
   	},
   } as never;
 
-  await runTuiForm(ctx, "Project Setup", "Let me configure the project", normalize(questions), undefined);
+  await runTuiForm(
+    ctx,
+    scenario === "markdown" ? "**Project Setup** with `v2`" : "Project Setup",
+    scenario === "markdown" ? "Let me configure **the project** before we start" : "Let me configure the project",
+    normalize(questions),
+    undefined,
+  );
 
   // Components emit caret position and cursor shape as zero-width APC escapes.
   // A terminal eats them; stdout does not, so strip them to keep the preview readable.

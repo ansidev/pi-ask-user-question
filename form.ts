@@ -11,8 +11,11 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
 	CURSOR_MARKER,
 	Editor,
+	type DefaultTextStyle,
 	type EditorTheme,
 	type KeybindingsManager,
+	Markdown,
+	type MarkdownTheme,
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
@@ -105,6 +108,103 @@ function wrapHanging(maxW: number, prefix: string, body: string, continuation: s
 	return wrapText(body, Math.max(1, maxW - visibleWidth(prefix))).map((line, i) =>
 		i === 0 ? `${prefix}${line}` : `${continuation}${line}`,
 	);
+}
+
+/** Regions that may carry markdown; every other region stays literal. */
+type TextRegion = "title" | "description" | "prompt";
+
+/** The appearance each region had before markdown, kept for plain text. */
+interface RegionStyle {
+	color: "accent" | "muted" | "text";
+	bold: boolean;
+}
+
+const REGION_STYLE: Record<TextRegion, RegionStyle> = {
+	title: { color: "accent", bold: true },
+	description: { color: "muted", bold: false },
+	prompt: { color: "text", bold: true },
+};
+
+/** The Markdown component pads one column on each side, so below three columns it
+ * cannot lay out inside the panel width; those regions fall back to plain text. */
+const MIN_MARKDOWN_WIDTH = 3;
+
+interface MarkdownLineSource {
+	lines(text: string, maxW: number, region: TextRegion): string[];
+	clear(): void;
+}
+
+/** Map the active theme onto the markdown component's style hooks. */
+function markdownTheme(theme: Theme): MarkdownTheme {
+	return {
+		heading: (text) => theme.fg("mdHeading", text),
+		link: (text) => theme.fg("mdLink", text),
+		linkUrl: (text) => theme.fg("mdLinkUrl", text),
+		code: (text) => theme.fg("mdCode", text),
+		codeBlock: (text) => theme.fg("mdCodeBlock", text),
+		codeBlockBorder: (text) => theme.fg("mdCodeBlockBorder", text),
+		quote: (text) => theme.fg("mdQuote", text),
+		quoteBorder: (text) => theme.fg("mdQuoteBorder", text),
+		hr: (text) => theme.fg("mdHr", text),
+		// A literal "- " is markdown source, not a bullet; ordered markers stay as
+		// written so their numbers keep meaning. The component measures the returned
+		// prefix, so swapping the glyph stays width-correct.
+		listBullet: (text) => theme.fg("mdListBullet", text.replace(/^[-+*] /, "• ")),
+		bold: (text) => theme.bold(text),
+		italic: (text) => theme.italic(text),
+		underline: (text) => theme.underline(text),
+		strikethrough: (text) => theme.strikethrough(text),
+	};
+}
+
+/**
+ * Render a markdown-bearing region through pi-tui's Markdown component while
+ * keeping the panel's contracts: full content, width-bounded lines, the region's
+ * pre-markdown look for plain text, and a bounded frame at pathological widths.
+ */
+function createMarkdownLines(theme: Theme): MarkdownLineSource {
+	const mdTheme = markdownTheme(theme);
+	const styles: Record<TextRegion, DefaultTextStyle> = {
+		title: { color: (text) => theme.fg("accent", text), bold: true },
+		description: { color: (text) => theme.fg("muted", text) },
+		prompt: { color: (text) => theme.fg("text", text), bold: true },
+	};
+	// Keyed without the width: the component caches its own render per width, so one
+	// instance serves every resize of the same text.
+	const cache = new Map<string, Markdown>();
+
+	const plain = (text: string, maxW: number, region: TextRegion): string[] => {
+		const style = REGION_STYLE[region];
+		const styled = style.bold ? theme.fg(style.color, theme.bold(text)) : theme.fg(style.color, text);
+		// At one column even the leading indent would overflow; drop it rather than
+		// hand the host a line wider than the terminal.
+		const prefix = maxW >= 2 ? " " : "";
+		return wrapText(styled, Math.max(1, maxW - visibleWidth(prefix))).map((line) => `${prefix}${line}`);
+	};
+
+	return {
+		lines(text, maxW, region) {
+			if (!text) return [];
+			if (maxW < MIN_MARKDOWN_WIDTH) return plain(text, maxW, region);
+			const key = `${region}\u0000${text}`;
+			let md = cache.get(key);
+			if (!md) {
+				md = new Markdown(text, 1, 0, mdTheme, styles[region]);
+				cache.set(key, md);
+			}
+			// The component pads every line to the full width. Trimming that padding
+			// leaves a line ending at its content, so the prompt's type tag can still
+			// share the last line and chrome rows stay compact.
+			const lines = md.render(maxW).map((line) => line.replace(/ +$/, ""));
+			// A trailing block separator is chrome growth without content; the render
+			// path already inserts its own separator between regions.
+			while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+			return lines;
+		},
+		clear() {
+			cache.clear();
+		},
+	};
 }
 
 /** Live terminal height, falling back to pi's own default. */
@@ -310,6 +410,9 @@ export async function runTuiForm(
 		if (signal?.aborted) queueMicrotask(onAbort);
 
 		const editor = new Editor(tui, editorTheme(theme));
+		// One adapter per mount: it owns the derived markdown theme and the parsed
+		// instances, and the host's invalidate() drops them with the frame cache.
+		const markdown = createMarkdownLines(theme);
 
 		// ── Row model ────────────────────────────────────────────────────────
 		// Rows for radio/checkbox: [...options, other?, comment?]
@@ -815,13 +918,15 @@ export async function runTuiForm(
 				"dim",
 				q.type === "radio" ? "[single-select]" : q.type === "checkbox" ? "[multi-select]" : "[text]",
 			);
-			// Reserve room for the type tag so it never forces the prompt to re-wrap.
 			const tagWidth = visibleWidth(typeTag) + 1;
-			const lines = wrapText(q.prompt, maxW - 2);
-			const lastFits = visibleWidth(lines[lines.length - 1] ?? "") + tagWidth <= maxW - 2;
+			const lines = markdown.lines(q.prompt, maxW, "prompt");
+			if (lines.length === 0) lines.push("");
+			// Markdown lines are already wrapped at the region width, so the tag only
+			// shares the last line when what is left of it can hold the tag.
+			const lastFits = visibleWidth(lines[lines.length - 1] ?? "") + tagWidth <= maxW;
 			lines.forEach((line, i) => {
 				const tag = lastFits && i === lines.length - 1 ? ` ${typeTag}` : "";
-				out.push(...wrapIndented(` ${theme.fg("text", theme.bold(line))}${tag}`, maxW));
+				out.push(...wrapIndented(`${line}${tag}`, maxW));
 			});
 			if (!lastFits) out.push(...wrapIndented(` ${typeTag}`, maxW));
 			if (q.required) out.push(...wrapIndented(` ${theme.fg("warning", "*required")}`, maxW));
@@ -901,8 +1006,8 @@ export async function runTuiForm(
 			const q = curQ();
 
 			const chrome: Record<ChromeRegion, string[]> = {
-				title: title ? wrapIndented(` ${theme.fg("accent", theme.bold(title))}`, maxW) : [],
-				description: description ? wrapIndented(` ${theme.fg("muted", description)}`, maxW) : [],
+				title: title ? markdown.lines(title, maxW, "title") : [],
+				description: description ? markdown.lines(description, maxW, "description") : [],
 				tabs: isMulti ? tabLines(maxW) : [],
 				prompt: !submitTab && q ? promptLines(q, maxW) : [],
 			};
@@ -1012,6 +1117,7 @@ export async function runTuiForm(
 			render,
 			invalidate: () => {
 				cached = undefined;
+				markdown.clear();
 			},
 			handleInput,
 			// In fullscreen mode pi's alt-screen shadow-binds pageUp/pageDown to

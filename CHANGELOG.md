@@ -4,6 +4,18 @@
 
 ### Patch Changes
 
+- Render markdown in the form title, form description and question prompt. Text
+  written as `**bold**`, `*italic*`, `` `code` ``, `- list`, `> quote`,
+  `## heading` or `[link](https://…)` now renders as styled text through pi-tui's
+  `Markdown` component instead of printing its source, with styling taken from
+  the active theme. Unordered bullets render as `•`, links are clickable when the
+  terminal supports it and otherwise show their target, and plain prompts look
+  and wrap exactly as before. Markdown lines stay inside the panel width, keep
+  CJK widths and long-word breaking, and remain inside the `rows - 1` height
+  budget; below three columns the region falls back to plain wrapping. Headings
+  at level 3 or deeper keep pi-tui's styled `#` run. Option labels and
+  descriptions, placeholders, tab labels, footer hints, review values and the
+  blocked-status message stay plain text.
 - Let the question panel use the full terminal width. `render(width)` no longer
   caps itself at 120 columns, so on a wide terminal the form fills the window
   instead of sitting in a 120-column block with a dead zone beside it, and long
